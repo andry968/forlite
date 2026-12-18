@@ -1,0 +1,490 @@
+//! Server HTTP lokal untuk forlite: API JSON + SPA statis.
+//!
+//! Keamanan: bind 127.0.0.1 saja, dan semua /api/* butuh token sesi
+//! (header `x-forlite-token` atau query `?token=`). Ini mencegah halaman web
+//! lain di browser melakukan DNS-rebinding dan membaca evidence.
+
+use std::convert::Infallible;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Query, Request, State};
+use axum::http::{header, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use clap::Parser;
+use forcore::db::{Db, NodeRec};
+use forcore::ops;
+use forcore::scan::{scan, ScanOpts};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+mod assets {
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+}
+
+#[derive(Parser, Clone)]
+#[command(name = "forlite-server", version)]
+struct Args {
+    /// Path file case (.db)
+    #[arg(long, env = "FORLITE_CASE", default_value = "case.db")]
+    case: PathBuf,
+    #[arg(long, default_value_t = 8765)]
+    port: u16,
+    /// Token sesi. Default: acak dari /dev/urandom.
+    #[arg(long)]
+    token: Option<String>,
+    /// Jangan buka browser otomatis.
+    #[arg(long)]
+    no_open: bool,
+}
+
+#[derive(Clone)]
+struct App {
+    db: Arc<Mutex<Db>>,
+    case_path: PathBuf,
+    token: Arc<String>,
+    events: broadcast::Sender<String>,
+}
+
+struct ApiErr(anyhow::Error);
+
+impl From<anyhow::Error> for ApiErr {
+    fn from(e: anyhow::Error) -> Self {
+        ApiErr(e)
+    }
+}
+
+impl IntoResponse for ApiErr {
+    fn into_response(self) -> Response {
+        let msg = format!("{:#}", self.0);
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    }
+}
+
+fn random_token() -> String {
+    let mut b = [0u8; 16];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let db = Db::open(&args.case)?;
+    let token = args.token.clone().unwrap_or_else(random_token);
+    let (events, _) = broadcast::channel::<String>(64);
+    let state = App {
+        db: Arc::new(Mutex::new(db)),
+        case_path: args.case.clone(),
+        token: Arc::new(token),
+        events,
+    };
+
+    let app = Router::new()
+        .route("/api/state", get(api_state))
+        .route("/api/sources", post(api_add_source))
+        .route("/api/dir", get(api_dir))
+        .route("/api/content", get(api_content))
+        .route("/api/search", get(api_search))
+        .route("/api/grep", post(api_grep))
+        .route("/api/events", get(api_events))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
+        .fallback(serve_asset)
+        .with_state(state.clone());
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], args.port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let url = format!("http://{addr}/?token={}", state.token);
+    println!("forlite server");
+    println!("  case : {}", args.case.display());
+    println!("  buka : {url}");
+
+    if !args.no_open {
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    }
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn auth_mw(State(st): State<App>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if path.starts_with("/api/") {
+        let hdr_ok = req
+            .headers()
+            .get("x-forlite-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v == st.token.as_str())
+            .unwrap_or(false);
+        let want = format!("token={}", *st.token);
+        let query_ok = req
+            .uri()
+            .query()
+            .map(|q| q.split('&').any(|p| p == want))
+            .unwrap_or(false);
+        if !hdr_ok && !query_ok {
+            return (StatusCode::UNAUTHORIZED, "token tidak valid").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn node_json(n: &NodeRec) -> Value {
+    json!({
+        "id": n.id,
+        "inode": n.inode,
+        "name": n.name,
+        "path": n.path,
+        "kind": n.kind,
+        "size": n.size,
+        "mode": n.mode,
+        "uid": n.uid,
+        "gid": n.gid,
+        "mtime": n.mtime,
+        "deleted": n.deleted,
+    })
+}
+
+async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let case = st.case_path.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let mut sources = Vec::new();
+        for s in d.sources()? {
+            let mut vols = Vec::new();
+            for vol in d.volumes(s.id)? {
+                let stt = d.stats(vol.id)?;
+                vols.push(json!({
+                    "id": vol.id,
+                    "idx": vol.idx,
+                    "offset": vol.offset,
+                    "length": vol.length,
+                    "fs_type": vol.fs_type,
+                    "label": vol.label,
+                    "stats": {
+                        "total": stt.total, "dirs": stt.dirs, "files": stt.files,
+                        "deleted": stt.deleted, "bytes": stt.bytes
+                    }
+                }));
+            }
+            sources.push(json!({
+                "id": s.id,
+                "path": s.path,
+                "format": s.format,
+                "size": s.size,
+                "state": s.state,
+                "error": s.error,
+                "volumes": vols,
+            }));
+        }
+        Ok(json!({
+            "case": case.to_string_lossy(),
+            "sources": sources,
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct AddReq {
+    path: String,
+}
+
+async fn api_add_source(
+    State(st): State<App>,
+    Json(req): Json<AddReq>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let case = st.case_path.clone();
+    let path = req.path.clone();
+    let _ = st.events.send(
+        json!({"type": "source", "state": "starting", "path": path}).to_string(),
+    );
+    let events = st.events.clone();
+    let path_for_err = req.path.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let mut d = db.lock().unwrap();
+        let s = ops::add_source(&mut d, Path::new(&req.path), &case)?;
+        Ok(json!({
+            "source_id": s.source_id,
+            "entries": s.entries,
+            "logs": s.logs,
+        }))
+    })
+    .await;
+    match res {
+        Ok(Ok(summary)) => {
+            let _ = events.send(
+                json!({"type": "source", "state": "ready", "source_id": summary["source_id"]})
+                    .to_string(),
+            );
+            Ok(Json(summary))
+        }
+        Ok(Err(e)) => {
+            let _ = events.send(
+                json!({"type": "source", "state": "error", "path": path_for_err, "error": format!("{e:#}")})
+                    .to_string(),
+            );
+            Err(ApiErr(e))
+        }
+        Err(e) => Err(ApiErr(e.into())),
+    }
+}
+
+async fn api_events(
+    State(st): State<App>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let rx = st.events.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(text) => Some(Ok(Event::default().event("change").data(text))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn serve_asset(uri: Uri) -> Response {
+    let raw = uri.path().trim_start_matches('/');
+    let path = if raw.is_empty() { "index.html" } else { raw };
+    if let Some(&(_, bytes, mime)) = assets::ASSETS.iter().find(|(n, _, _)| *n == path) {
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, cache),
+            ],
+            bytes,
+        )
+            .into_response();
+    }
+    if !path.contains('.') {
+        if let Some(&(_, bytes, mime)) = assets::ASSETS.iter().find(|(n, _, _)| *n == "index.html") {
+            return (
+                [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+    (StatusCode::NOT_FOUND, "not found").into_response()
+}
+
+#[derive(Deserialize)]
+struct DirQuery {
+    volume_id: i64,
+    #[serde(default = "root_path")]
+    path: String,
+    limit: Option<usize>,
+    deleted: Option<bool>,
+}
+
+fn root_path() -> String {
+    "/".to_string()
+}
+
+async fn api_dir(
+    State(st): State<App>,
+    Query(q): Query<DirQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let nodes = d.list_dir(
+            q.volume_id,
+            &q.path,
+            q.limit.unwrap_or(500),
+            q.deleted,
+        )?;
+        Ok(json!({ "path": q.path, "nodes": nodes.iter().map(node_json).collect::<Vec<_>>() }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ContentQuery {
+    volume_id: i64,
+    path: String,
+    limit: Option<usize>,
+}
+
+fn looks_text(b: &[u8]) -> bool {
+    if b.is_empty() {
+        return true;
+    }
+    let head = &b[..b.len().min(8192)];
+    if head.contains(&0) {
+        return false;
+    }
+    let printable = head
+        .iter()
+        .filter(|&&c| c == b'\n' || c == b'\r' || c == b'\t' || (0x20..0x7f).contains(&c))
+        .count();
+    printable * 100 / head.len() >= 85
+}
+
+async fn api_content(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let (node, work_path, sector_offset) = {
+            let d = db.lock().unwrap();
+            let node = d
+                .find_path(q.volume_id, &q.path)?
+                .ok_or_else(|| anyhow::anyhow!("path tidak ditemukan"))?;
+            // cari source lewat volume_id
+            let mut found: Option<(String, i64)> = None;
+            for s in d.sources()? {
+                for vol in d.volumes(s.id)? {
+                    if vol.id == q.volume_id {
+                        found = Some((s.work().to_string(), vol.offset));
+                    }
+                }
+            }
+            let (work, off) = found.ok_or_else(|| anyhow::anyhow!("volume tidak ditemukan"))?;
+            (node, work, off as u64)
+        };
+
+        let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
+        let bytes = ops::read_file_head(&work_path, sector_offset / 512, node.inode, limit)?;
+        let total = node.size.max(0) as usize;
+        let truncated = total > bytes.len();
+        let textual = looks_text(&bytes);
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(json!({
+            "node": node_json(&node),
+            "preview": if textual { "text" } else { "hex" },
+            "bytes_returned": bytes.len(),
+            "truncated": truncated,
+            "data_base64": data,
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    volume_id: Option<i64>,
+    all: Option<bool>,
+    limit: Option<usize>,
+}
+
+async fn api_search(
+    State(st): State<App>,
+    Query(q): Query<SearchQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let mut out = Vec::new();
+        let limit = q.limit.unwrap_or(200);
+        for s in d.sources()? {
+            for vol in d.volumes(s.id)? {
+                if let Some(vid) = q.volume_id {
+                    if vol.id != vid {
+                        continue;
+                    }
+                } else if q.all != Some(true) {
+                    continue;
+                }
+                for n in d.search_paths(vol.id, &q.q, limit)? {
+                    let mut j = node_json(&n);
+                    j["volume_id"] = json!(vol.id);
+                    j["source_id"] = json!(s.id);
+                    out.push(j);
+                }
+            }
+        }
+        Ok(json!({ "results": out }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct GrepReq {
+    #[serde(default)]
+    patterns: Vec<String>,
+    pattern: Option<String>,
+    volume_id: Option<i64>,
+    all: Option<bool>,
+    max: Option<usize>,
+}
+
+async fn api_grep(State(st): State<App>, Json(req): Json<GrepReq>) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let (targets, pats): (Vec<String>, Vec<String>) = {
+            let d = db.lock().unwrap();
+            let mut targets = Vec::new();
+            for s in d.sources()? {
+                if let Some(vid) = req.volume_id {
+                    if d.volumes(s.id)?.iter().any(|v| v.id == vid) {
+                        targets.push((s.id, s.work().to_string()));
+                    }
+                } else if req.all == Some(true) {
+                    targets.push((s.id, s.work().to_string()));
+                }
+            }
+            let mut pats = req.patterns.clone();
+            if let Some(p) = &req.pattern {
+                if !p.trim().is_empty() {
+                    pats.push(p.clone());
+                }
+            }
+            (targets.into_iter().map(|(_, w)| w).collect(), pats)
+        };
+        if pats.is_empty() {
+            anyhow::bail!("pola kosong");
+        }
+        let pats: Vec<Vec<u8>> = pats.iter().map(|p| p.as_bytes().to_vec()).collect();
+        let opts = ScanOpts {
+            max_hits: req.max.unwrap_or(200),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        for w in targets {
+            let r = scan(Path::new(&w), &pats, &opts)?;
+            out.push(json!({
+                "work_path": w,
+                "bytes": r.bytes,
+                "elapsed_ms": r.elapsed_ms,
+                "mb_per_s": r.mb_per_s(),
+                "truncated": r.truncated,
+                "hits": r.hits.iter().map(|h| json!({
+                    "offset": h.offset,
+                    "pattern": h.pattern,
+                    "pattern_text": pats[h.pattern].iter().map(|&b| b as char).collect::<String>(),
+                    "context": h.context,
+                })).collect::<Vec<_>>(),
+            }));
+        }
+        Ok(json!({ "sources": out }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}

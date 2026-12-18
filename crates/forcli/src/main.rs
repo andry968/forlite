@@ -1,11 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use forcore::db::{Db, NodeRec, SourceRec, VolumeRec, KIND_DIR, KIND_LINK};
-use forcore::index::{index_volume, IndexOpts};
 use forcore::scan::{scan, ScanOpts};
-use forcore::{fsprobe, partition, Image};
+use forcore::{fsprobe, ops};
 
 #[derive(Parser)]
 #[command(name = "forlite", version, about = "Autopsy-replacement ringan: buka evidence, langsung lihat isinya.")]
@@ -82,7 +81,7 @@ fn main() -> Result<()> {
     let mut db = Db::open(&case)?;
 
     match cli.cmd {
-        Cmd::Add { image, no_index } => cmd_add(&mut db, &image, no_index),
+        Cmd::Add { image, no_index } => cmd_add(&mut db, &image, no_index, &case),
         Cmd::Ls {
             source,
             path,
@@ -120,86 +119,12 @@ fn default_case() -> PathBuf {
     base.join("forlite").join("case.db")
 }
 
-fn cmd_add(db: &mut Db, image: &PathBuf, no_index: bool) -> Result<()> {
-    let img = Image::open(image)?;
-    println!(
-        "source : {} ({} {:.1} MB)",
-        img.path.display(),
-        img.format.as_str(),
-        img.size as f64 / (1024.0 * 1024.0)
-    );
-
-    let source_id = db.add_source(
-        &img.path.to_string_lossy(),
-        img.format.as_str(),
-        img.size as i64,
-    )?;
-    db.set_source_state(source_id, "indexing", None)?;
-
-    let vols = partition::detect(&img)?;
-    if vols.is_empty() {
-        bail!("tidak ada volume yang terdeteksi");
+fn cmd_add(db: &mut Db, image: &PathBuf, no_index: bool, case: &Path) -> Result<()> {
+    let _ = no_index;
+    let s = ops::add_source(db, image, case)?;
+    for l in &s.logs {
+        println!("{l}");
     }
-
-    for v in &vols {
-        let info = fsprobe::probe(&img, v.offset)?;
-        let vol_id = db.add_volume(
-            source_id,
-            v.index as i64,
-            v.offset as i64,
-            v.length as i64,
-            info.kind.as_str(),
-            info.label.as_deref(),
-            info.uuid.as_deref(),
-        )?;
-        println!(
-            "volume : #{} offset={} len={:.1}MB fs={}{}{}",
-            v.index,
-            v.offset,
-            v.length as f64 / (1024.0 * 1024.0),
-            info.kind.as_str(),
-            info.label
-                .as_ref()
-                .map(|l| format!(" label={l}"))
-                .unwrap_or_default(),
-            if v.scheme == "whole" { "" } else { " (partisi)" }
-        );
-
-        if no_index {
-            continue;
-        }
-        if !info.kind.tsk_indexable() {
-            println!("         -> dilewati: fs {} belum didukung indexer", info.kind.as_str());
-            continue;
-        }
-        if !img.format.tsk_readable() {
-            println!("         -> dilewati: format {} belum didukung", img.format.as_str());
-            continue;
-        }
-
-        let opts = IndexOpts {
-            sector_offset: v.offset / 512,
-            fs_type: None,
-        };
-        match index_volume(db, vol_id, &img.path, &opts) {
-            Ok(s) => {
-                let eps = if s.elapsed_ms > 0 {
-                    s.entries as f64 / (s.elapsed_ms as f64 / 1000.0)
-                } else {
-                    0.0
-                };
-                println!(
-                    "index  : {} entry ({} dir, {} file, {} deleted) dalam {} ms  [{:.0} entry/s]",
-                    s.entries, s.dirs, s.files, s.deleted, s.elapsed_ms, eps
-                );
-            }
-            Err(e) => {
-                println!("index  : GAGAL: {e:#}");
-            }
-        }
-    }
-
-    db.set_source_state(source_id, "ready", None)?;
     println!("selesai. case: {}", db_path_hint());
     Ok(())
 }
@@ -353,7 +278,7 @@ fn cmd_cat(db: &Db, source: Option<i64>, path: &str, limit: usize) -> Result<()>
     let out = std::process::Command::new("icat")
         .arg("-o")
         .arg((vol.offset / 512).to_string())
-        .arg(&src.path)
+        .arg(src.work())
         .arg(node.inode.to_string())
         .output()
         .context("gagal menjalankan `icat`")?;
@@ -442,7 +367,7 @@ fn cmd_grep(
             max_hits: max,
             ..Default::default()
         };
-        let r = scan(std::path::Path::new(&src.path), &pats, &opts)?;
+        let r = scan(Path::new(src.work()), &pats, &opts)?;
         println!(
             "scan   : {:.1} MB dalam {} ms  [{:.0} MB/s, {} thread]",
             r.bytes as f64 / (1024.0 * 1024.0),

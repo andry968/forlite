@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIR: u8 = 2;
@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS source (
   size      INTEGER NOT NULL,
   added_at  INTEGER NOT NULL,
   state     TEXT    NOT NULL DEFAULT 'queued',
-  error     TEXT
+  error     TEXT,
+  work_path TEXT
 );
 
 CREATE TABLE IF NOT EXISTS volume (
@@ -74,6 +75,15 @@ pub struct SourceRec {
     pub size: i64,
     pub state: String,
     pub error: Option<String>,
+    /// Path yang dipakai tool eksternal (fls/icat/scan): file asli untuk raw,
+    /// atau raw sparse cache untuk VDI/VMDK.
+    pub work_path: Option<String>,
+}
+
+impl SourceRec {
+    pub fn work(&self) -> &str {
+        self.work_path.as_deref().unwrap_or(&self.path)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +153,14 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn set_source_work_path(&self, id: i64, work_path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE source SET work_path=?2 WHERE id=?1",
+            params![id, work_path],
+        )?;
+        Ok(())
+    }
+
     pub fn set_source_state(&self, id: i64, state: &str, error: Option<&str>) -> Result<()> {
         self.conn.execute(
             "UPDATE source SET state=?2, error=?3 WHERE id=?1",
@@ -171,7 +189,7 @@ impl Db {
 
     pub fn sources(&self) -> Result<Vec<SourceRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, path, format, size, state, error FROM source ORDER BY id",
+            "SELECT id, path, format, size, state, error, work_path FROM source ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(SourceRec {
@@ -181,6 +199,7 @@ impl Db {
                 size: r.get(3)?,
                 state: r.get(4)?,
                 error: r.get(5)?,
+                work_path: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

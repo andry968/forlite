@@ -1,8 +1,11 @@
 //! Abstraksi sumber evidence: membuka file image dan membaca byte mentah.
 //!
-//! Desain: semua pembacaan lewat `read_at(offset, buf)` supaya nanti bisa
-//! di-compose (partisi -> fs -> file di dalam fs -> container di dalam file)
-//! tanpa peduli format pembungkusnya.
+//! Semua pembacaan lewat `read_at(offset, buf)` supaya bisa di-compose
+//! (partisi -> fs -> file di dalam fs -> container di dalam file) tanpa peduli
+//! format pembungkusnya.
+//!
+//! Reader native: raw, VDI, VMDK (monolithicSparse tanpa kompresi / descriptor
+//! dengan extent FLAT & SPARSE / ZERO). Format lain jatuh ke jalur Sleuth Kit.
 
 use std::fs::File;
 use std::io;
@@ -10,6 +13,9 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+
+use crate::vdi::Vdi;
+use crate::vmdk::Vmdk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -33,11 +39,6 @@ impl Format {
         }
     }
 
-    /// Format yang bisa dibaca langsung oleh reader native kita (M0: raw saja).
-    pub fn native_readable(self) -> bool {
-        matches!(self, Format::Raw)
-    }
-
     /// Format yang bisa dibaca Sleuth Kit tanpa konversi ke raw.
     pub fn tsk_readable(self) -> bool {
         matches!(
@@ -49,7 +50,7 @@ impl Format {
 
 pub fn detect_format(path: &Path) -> Result<Format> {
     let f = File::open(path).with_context(|| format!("tidak bisa membuka {}", path.display()))?;
-    let mut head = [0u8; 512];
+    let mut head = [0u8; 1024];
     let n = f.read_at(&mut head, 0)?;
     if n < 8 {
         bail!("file terlalu kecil atau kosong: {}", path.display());
@@ -74,14 +75,32 @@ pub fn detect_from_bytes(b: &[u8]) -> Format {
     if b.len() >= 68 && b[64..68] == [0x7f, 0x10, 0xda, 0xbe] {
         return Format::Vdi;
     }
+    // VMDK descriptor (text) untuk image multi-extent.
+    let probe = &b[..b.len().min(1024)];
+    if let Ok(s) = std::str::from_utf8(probe) {
+        let t = s.trim_start();
+        if t.starts_with("# Disk DescriptorFile") || t.starts_with("version=") && t.contains("createType=") {
+            return Format::Vmdk;
+        }
+    }
     Format::Raw
+}
+
+enum Backend {
+    Raw(File),
+    Vdi(Vdi),
+    Vmdk(Vmdk),
+    Unsupported(Format),
 }
 
 pub struct Image {
     pub path: PathBuf,
     pub format: Format,
+    /// Ukuran logis (virtual disk). Ini yang dipakai untuk offset partisi.
     pub size: u64,
-    file: File,
+    /// Ukuran file fisik di disk.
+    pub file_size: u64,
+    backend: Backend,
 }
 
 impl Image {
@@ -95,25 +114,74 @@ impl Image {
                 path.display()
             );
         }
+        let file_size = meta.len();
         let format = detect_format(&path)?;
+
+        let (backend, size) = match format {
+            Format::Raw => (Backend::Raw(file), file_size),
+            Format::Vdi => match Vdi::open(&path) {
+                Ok(v) => {
+                    let s = v.disk_size;
+                    (Backend::Vdi(v), s)
+                }
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    (Backend::Unsupported(format), file_size)
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("gagal membaca VDI {}", path.display()))
+                }
+            },
+            Format::Vmdk => match Vmdk::open(&path) {
+                Ok(v) => {
+                    let s = v.size;
+                    (Backend::Vmdk(v), s)
+                }
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    (Backend::Unsupported(format), file_size)
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("gagal membaca VMDK {}", path.display()))
+                }
+            },
+            other => (Backend::Unsupported(other), file_size),
+        };
+
         Ok(Self {
             path,
             format,
-            size: meta.len(),
-            file,
+            size,
+            file_size,
+            backend,
         })
     }
 
-    pub fn read_at(&self, off: u64, buf: &mut [u8]) -> io::Result<usize> {
-        if !self.format.native_readable() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "reader native untuk format {} belum tersedia (pakai jalur Sleuth Kit)",
-                    self.format.as_str()
-                ),
-            ));
+    /// True kalau `read_at` bisa dipakai (tidak jatuh ke Sleuth Kit).
+    pub fn native_readable(&self) -> bool {
+        !matches!(self.backend, Backend::Unsupported(_))
+    }
+
+    /// Deskripsi singkat backend untuk ditampilkan.
+    pub fn backend_name(&self) -> &'static str {
+        match &self.backend {
+            Backend::Raw(_) => "raw",
+            Backend::Vdi(_) => "vdi-native",
+            Backend::Vmdk(v) => match v.kind {
+                "descriptor" => "vmdk-descriptor-native",
+                _ => "vmdk-sparse-native",
+            },
+            Backend::Unsupported(_) => "tsk",
         }
-        self.file.read_at(buf, off)
+    }
+
+    pub fn read_at(&self, off: u64, buf: &mut [u8]) -> io::Result<usize> {
+        match &self.backend {
+            Backend::Raw(f) => f.read_at(buf, off),
+            Backend::Vdi(v) => v.read_at(off, buf),
+            Backend::Vmdk(v) => v.read_at(off, buf),
+            Backend::Unsupported(fmt) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("reader native untuk format {} belum tersedia", fmt.as_str()),
+            )),
+        }
     }
 }
