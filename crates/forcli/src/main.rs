@@ -71,6 +71,44 @@ enum Cmd {
         #[arg(long)]
         ctf: bool,
     },
+    /// Cari isi file lewat indeks teks FTS5 (lintas source).
+    Search {
+        query: String,
+        #[arg(long)]
+        source: Option<i64>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Timeline file berdasarkan mtime.
+    Timeline {
+        /// Awal waktu: unix detik atau YYYY-MM-DD [HH:MM:SS] (UTC).
+        #[arg(long)]
+        from: Option<String>,
+        /// Akhir waktu: unix detik atau YYYY-MM-DD [HH:MM:SS] (UTC).
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        source: Option<i64>,
+        /// Sertakan direktori.
+        #[arg(long)]
+        dirs: bool,
+        /// Sertakan file terhapus.
+        #[arg(long)]
+        deleted: bool,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Beri tag pada file (atau hapus dengan --remove).
+    Tag {
+        path: String,
+        label: String,
+        #[arg(long)]
+        source: Option<i64>,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Daftar tag (opsional filter label).
+    Tags { label: Option<String> },
     /// Ringkasan case: source, volume, jumlah entry.
     Info,
 }
@@ -107,6 +145,26 @@ fn main() -> Result<()> {
             max,
             ctf,
         } => cmd_grep(&db, source, all, patterns, threads, max, ctf),
+        Cmd::Search {
+            query,
+            source,
+            limit,
+        } => cmd_search(&db, source, &query, limit),
+        Cmd::Timeline {
+            from,
+            to,
+            source,
+            dirs,
+            deleted,
+            limit,
+        } => cmd_timeline(&db, source, from.as_deref(), to.as_deref(), dirs, deleted, limit),
+        Cmd::Tag {
+            path,
+            label,
+            source,
+            remove,
+        } => cmd_tag(&db, source, &path, &label, remove),
+        Cmd::Tags { label } => cmd_tags(&db, label.as_deref()),
         Cmd::Info => cmd_info(&db),
     }
 }
@@ -166,7 +224,7 @@ fn first_indexed_volume(vols: &[VolumeRec]) -> Result<&VolumeRec> {
     vols.iter()
         .find(|v| {
             fsprobe::FsKind::Unknown.as_str() != v.fs_type
-                && matches!(v.fs_type.as_str(), "ext" | "ntfs" | "fat")
+                && matches!(v.fs_type.as_str(), "ext" | "ntfs" | "fat" | "squashfs" | "cpio")
         })
         .or_else(|| vols.first())
         .context("source tidak punya volume")
@@ -275,17 +333,8 @@ fn cmd_cat(db: &Db, source: Option<i64>, path: &str, limit: usize) -> Result<()>
         bail!("{path} adalah direktori");
     }
 
-    let out = std::process::Command::new("icat")
-        .arg("-o")
-        .arg((vol.offset / 512).to_string())
-        .arg(src.work())
-        .arg(node.inode.to_string())
-        .output()
-        .context("gagal menjalankan `icat`")?;
-    if !out.status.success() {
-        bail!("icat gagal: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    let n = out.stdout.len().min(limit);
+    let out = ops::read_node_head(&src, vol, &node, limit)?;
+    let n = out.len().min(limit);
     println!(
         "--- {} ({} byte, mode {}, source #{}) ---",
         node.path,
@@ -293,9 +342,208 @@ fn cmd_cat(db: &Db, source: Option<i64>, path: &str, limit: usize) -> Result<()>
         mode_string(node.kind, node.mode),
         src.id
     );
-    print!("{}", String::from_utf8_lossy(&out.stdout[..n]));
-    if out.stdout.len() > n {
+    print!("{}", String::from_utf8_lossy(&out[..n]));
+    if (node.size as usize) > n {
         println!("\n... [dipotong di {n} byte]");
+    }
+    Ok(())
+}
+
+fn cmd_search(db: &Db, source: Option<i64>, query: &str, limit: usize) -> Result<()> {
+    let q = forcore::db::fts_query(query);
+    let sources = db.sources()?;
+    if sources.is_empty() {
+        bail!("case masih kosong");
+    }
+    let targets: Vec<SourceRec> = match source {
+        Some(id) => sources.into_iter().filter(|s| s.id == id).collect(),
+        None => sources,
+    };
+    let mut total = 0usize;
+    for src in targets {
+        for vol in db.volumes(src.id)? {
+            if db.fts_count(vol.id)? == 0 {
+                continue;
+            }
+            for h in db.search_content(Some(vol.id), &q, limit)? {
+                total += 1;
+                let del = if h.node.deleted { " [deleted]" } else { "" };
+                println!(
+                    "{}:{}{}  ({})",
+                    src.id,
+                    h.node.path,
+                    del,
+                    human_size(h.node.size)
+                );
+                println!("    {}", h.snippet.replace('\n', " "));
+            }
+        }
+    }
+    if total == 0 {
+        println!("(tidak ada match isi)");
+    }
+    Ok(())
+}
+
+/// Parse waktu: unix detik atau YYYY-MM-DD [HH:MM:SS] (UTC).
+fn parse_time(s: &str) -> Result<i64> {
+    let s = s.trim();
+    if let Ok(n) = s.parse::<i64>() {
+        return Ok(n);
+    }
+    let (date, time) = match s.split_once(|c: char| c == ' ' || c == 'T') {
+        Some((d, t)) => (d, t),
+        None => (s, "00:00:00"),
+    };
+    let dp: Vec<&str> = date.split('-').collect();
+    if dp.len() != 3 {
+        bail!("format waktu tidak dikenal: {s}");
+    }
+    let y: i64 = dp[0].parse()?;
+    let m: i64 = dp[1].parse()?;
+    let d: i64 = dp[2].parse()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        bail!("tanggal tidak valid: {s}");
+    }
+    let tp: Vec<&str> = time.split(':').collect();
+    let (hh, mm, ss) = match tp.as_slice() {
+        [h, m, s] => (h.parse::<i64>()?, m.parse::<i64>()?, s.parse::<i64>()?),
+        [h, m] => (h.parse::<i64>()?, m.parse::<i64>()?, 0),
+        _ => bail!("format jam tidak dikenal: {s}"),
+    };
+    // days_from_civil (Howard Hinnant)
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Ok(days * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+fn fmt_time(ts: i64) -> String {
+    if ts <= 0 {
+        return "-".into();
+    }
+    let days = ts.div_euclid(86400);
+    let rem = ts.rem_euclid(86400);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+fn cmd_timeline(
+    db: &Db,
+    source: Option<i64>,
+    from: Option<&str>,
+    to: Option<&str>,
+    dirs: bool,
+    deleted: bool,
+    limit: usize,
+) -> Result<()> {
+    let from_ts = match from {
+        Some(s) => parse_time(s)?,
+        None => 0,
+    };
+    let to_ts = match to {
+        Some(s) => parse_time(s)? + if s.chars().all(|c| c.is_ascii_digit()) { 0 } else { 86399 },
+        None => i64::MAX / 2,
+    };
+    let sources = db.sources()?;
+    if sources.is_empty() {
+        bail!("case masih kosong");
+    }
+    let targets: Vec<SourceRec> = match source {
+        Some(id) => sources.into_iter().filter(|s| s.id == id).collect(),
+        None => sources,
+    };
+    let mut printed = 0usize;
+    for src in targets {
+        for vol in db.volumes(src.id)? {
+            for r in db.timeline(Some(vol.id), from_ts, to_ts, dirs, deleted, limit)? {
+                if printed >= limit {
+                    break;
+                }
+                printed += 1;
+                let t = if r.kind == KIND_DIR { 'd' } else { '-' };
+                let del = if r.deleted { " [deleted]" } else { "" };
+                println!(
+                    "{} {} {} src{}:{}{}  ({})",
+                    fmt_time(r.mtime),
+                    t,
+                    mode_string(r.kind, r.mode),
+                    src.id,
+                    r.path,
+                    del,
+                    human_size(r.size)
+                );
+            }
+        }
+    }
+    if printed == 0 {
+        println!("(tidak ada entri pada rentang waktu itu)");
+    }
+    Ok(())
+}
+
+fn cmd_tag(
+    db: &Db,
+    source: Option<i64>,
+    path: &str,
+    label: &str,
+    remove: bool,
+) -> Result<()> {
+    if label.trim().is_empty() {
+        bail!("label tag tidak boleh kosong");
+    }
+    let (_src, vols) = pick_source(db, source)?;
+    let vol = first_indexed_volume(&vols)?;
+    let node = db
+        .find_path(vol.id, path)?
+        .with_context(|| format!("path {path} tidak ada di volume ini"))?;
+    if remove {
+        let n = db.remove_tag(node.id, label)?;
+        if n == 0 {
+            println!("tag `{}` tidak ada di {}", label, node.path);
+        } else {
+            println!("tag `{}` dihapus dari {}", label, node.path);
+        }
+    } else {
+        db.add_tag(node.id, label)?;
+        println!("tag `{}` ditambahkan ke {}", label.trim(), node.path);
+    }
+    Ok(())
+}
+
+fn cmd_tags(db: &Db, label: Option<&str>) -> Result<()> {
+    let tags = match label {
+        Some(l) => db.nodes_by_tag(l, 1000)?,
+        None => db.all_tags()?,
+    };
+    if tags.is_empty() {
+        println!("(belum ada tag)");
+        return Ok(());
+    }
+    for t in tags {
+        let del = if t.deleted { " [deleted]" } else { "" };
+        println!("[{}] src{}:{}{}  (node #{})", t.label, t.source_id, t.path, del, t.node_id);
     }
     Ok(())
 }

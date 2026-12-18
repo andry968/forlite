@@ -12,6 +12,38 @@ export type Node = {
   deleted: boolean;
   volume_id?: number;
   source_id?: number;
+  snippet?: string;
+};
+
+export type Tag = {
+  id: number;
+  node_id: number;
+  label: string;
+  created_at?: number;
+  path?: string;
+  name?: string;
+  volume_id?: number;
+  source_id?: number;
+  deleted?: boolean;
+};
+
+export type TimelineEvent = {
+  node_id: number;
+  volume_id: number;
+  source_id: number;
+  inode: number;
+  name: string;
+  path: string;
+  kind: number;
+  size: number;
+  mode: number;
+  uid: number;
+  gid: number;
+  atime: number;
+  mtime: number;
+  ctime: number;
+  crtime: number;
+  deleted: boolean;
 };
 
 export type Stats = {
@@ -29,6 +61,7 @@ export type Volume = {
   length: number;
   fs_type: string;
   label: string | null;
+  name?: string | null;
   stats: Stats;
 };
 
@@ -49,6 +82,7 @@ export type CaseState = {
 
 export type Content = {
   node: Node;
+  tags: Tag[];
   preview: "text" | "hex";
   bytes_returned: number;
   truncated: boolean;

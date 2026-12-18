@@ -29,6 +29,62 @@ pub struct IndexOpts<'a> {
     pub fs_type: Option<&'a str>,
 }
 
+/// Indexer ext2/3/4 native: baca superblock, inode, extent/indirect, dan
+/// direktori langsung lewat `View` (tanpa `fls`, tanpa cache raw).
+pub fn index_ext4(db: &mut Db, volume_id: i64, view: crate::view::View<'_>) -> Result<IndexStats> {
+    let t0 = Instant::now();
+    let fs = crate::ext4::Ext4::open(view)?;
+    let mut stats = IndexStats::default();
+    let tx = db.conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO node(volume_id, inode, parent_path, path, name, kind, size, mode,
+                              uid, gid, atime, mtime, ctime, crtime, deleted)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        )?;
+        let mut db_err: Option<anyhow::Error> = None;
+        fs.walk_each(|e| {
+            if db_err.is_some() {
+                return;
+            }
+            stats.entries += 1;
+            match e.kind {
+                KIND_DIR => stats.dirs += 1,
+                KIND_FILE => stats.files += 1,
+                _ => {}
+            }
+            if e.deleted {
+                stats.deleted += 1;
+            }
+            if let Err(err) = stmt.execute(rusqlite::params![
+                volume_id,
+                e.inode as i64,
+                e.parent_path,
+                e.path,
+                e.name,
+                e.kind,
+                e.size,
+                e.mode,
+                e.uid as i64,
+                e.gid as i64,
+                e.atime,
+                e.mtime,
+                e.ctime,
+                e.crtime,
+                e.deleted as i64
+            ]) {
+                db_err = Some(err.into());
+            }
+        })?;
+        if let Some(err) = db_err {
+            return Err(err);
+        }
+    }
+    tx.commit()?;
+    stats.elapsed_ms = t0.elapsed().as_millis();
+    Ok(stats)
+}
+
 pub fn index_volume(db: &mut Db, volume_id: i64, image: &Path, opts: &IndexOpts<'_>) -> Result<IndexStats> {
     let t0 = Instant::now();
     let mut cmd = Command::new("fls");

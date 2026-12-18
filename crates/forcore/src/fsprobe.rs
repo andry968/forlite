@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 use crate::image::Image;
+use crate::view::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsKind {
@@ -12,6 +13,7 @@ pub enum FsKind {
     Xfs,
     Btrfs,
     Squashfs,
+    Cpio,
     Luks,
     Lvm2,
     Unknown,
@@ -26,6 +28,7 @@ impl FsKind {
             FsKind::Xfs => "xfs",
             FsKind::Btrfs => "btrfs",
             FsKind::Squashfs => "squashfs",
+            FsKind::Cpio => "cpio",
             FsKind::Luks => "luks",
             FsKind::Lvm2 => "lvm2",
             FsKind::Unknown => "unknown",
@@ -56,21 +59,26 @@ impl FsInfo {
 }
 
 pub fn probe(img: &Image, offset: u64) -> Result<FsInfo> {
-    let mut sb = [0u8; 0x10048];
-    let n = img.read_at(offset, &mut sb).unwrap_or(0);
-    let b = &sb[..n];
-    if b.len() < 512 {
-        return Ok(FsInfo::bare(FsKind::Unknown));
-    }
+    let view = View::plain(img, 0, img.size);
+    probe_view(&view, offset)
+}
 
+pub fn probe_view(view: &View<'_>, offset: u64) -> Result<FsInfo> {
+    let mut sb = [0u8; 0x10048];
+    let n = view.read_at(offset, &mut sb).unwrap_or(0);
+    let b = &sb[..n];
     if b.starts_with(b"hsqs") {
         return Ok(FsInfo::bare(FsKind::Squashfs));
     }
     if b.starts_with(b"LUKS\xba\xbe") {
         return Ok(FsInfo::bare(FsKind::Luks));
     }
-    if b.starts_with(b"LABELONE") {
-        return Ok(FsInfo::bare(FsKind::Lvm2));
+    let mut lvm_off = 0usize;
+    while lvm_off + 8 <= b.len().min(4096) && lvm_off < 2048 {
+        if &b[lvm_off..lvm_off + 8] == b"LABELONE" {
+            return Ok(FsInfo::bare(FsKind::Lvm2));
+        }
+        lvm_off += 512;
     }
     if b.starts_with(b"XFSB") {
         let label = b
@@ -109,6 +117,11 @@ pub fn probe(img: &Image, offset: u64) -> Result<FsInfo> {
                 uuid,
             });
         }
+    }
+
+    // cpio / initramfs terkompresi: cek magic setelah dekompresi prefix.
+    if crate::cpio::looks_like(view) {
+        return Ok(FsInfo::bare(FsKind::Cpio));
     }
 
     Ok(FsInfo::bare(FsKind::Unknown))

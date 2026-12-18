@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, token, type CaseState, type Content, type GrepResult, type Node, type Source } from "./api";
+import { api, token, type CaseState, type Content, type GrepResult, type Node, type Source, type Tag, type TimelineEvent } from "./api";
 
 const KIND_DIR = 2;
 
@@ -81,7 +81,12 @@ export default function App() {
 
   const [query, setQuery] = useState("");
   const [searchAll, setSearchAll] = useState(true);
+  const [contentSearch, setContentSearch] = useState(false);
   const [searchRes, setSearchRes] = useState<Node[] | null>(null);
+
+  const [panel, setPanel] = useState<"browse" | "timeline" | "tags">("browse");
+  const [timeline, setTimeline] = useState<TimelineEvent[] | null>(null);
+  const [tagsList, setTagsList] = useState<Tag[] | null>(null);
 
   const [grepMode, setGrepMode] = useState(false);
   const [grepPattern, setGrepPattern] = useState("");
@@ -136,6 +141,7 @@ export default function App() {
     setSearchRes(null);
     setGrepMode(false);
     setGrepRes(null);
+    setPanel("browse");
   }, [sourceId]);
 
   useEffect(() => {
@@ -165,16 +171,35 @@ export default function App() {
     const t = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ q, limit: "200" });
-        if (!searchAll && volume) params.set("volume_id", String(volume.id));
-        else params.set("all", "true");
-        const r = await api<{ results: Node[] }>(`/api/search?${params.toString()}`);
-        setSearchRes(r.results.filter((n) => n.name !== "$OrphanFiles"));
+        if (contentSearch) {
+          if (!searchAll && volume) params.set("volume_id", String(volume.id));
+          const r = await api<{ results: Node[] }>(`/api/search-content?${params.toString()}`);
+          setSearchRes(r.results);
+        } else {
+          if (!searchAll && volume) params.set("volume_id", String(volume.id));
+          else params.set("all", "true");
+          const r = await api<{ results: Node[] }>(`/api/search?${params.toString()}`);
+          setSearchRes(r.results.filter((n) => n.name !== "$OrphanFiles"));
+        }
       } catch (e) {
         setErr(String(e));
       }
     }, 220);
     return () => clearTimeout(t);
-  }, [query, searchAll, volume?.id]);
+  }, [query, searchAll, contentSearch, volume?.id]);
+
+  // Muat timeline / daftar tag saat panel dibuka atau case berubah.
+  useEffect(() => {
+    if (panel === "timeline") {
+      api<{ events: TimelineEvent[] }>("/api/timeline?limit=500")
+        .then((r) => setTimeline(r.events))
+        .catch((e) => setErr(String(e)));
+    } else if (panel === "tags") {
+      api<{ tags: Tag[] }>("/api/tags")
+        .then((r) => setTagsList(r.tags))
+        .catch((e) => setErr(String(e)));
+    }
+  }, [panel, st]);
 
   const selectFile = useCallback(
     async (node: Node, volumeId: number) => {
@@ -201,11 +226,13 @@ export default function App() {
     setSelected(null);
     setContent(null);
     setQuery("");
+    setPanel("browse");
   }, []);
 
   const openEntry = useCallback(
     (n: Node, volumeId: number, sourceOfNode?: number) => {
       if (sourceOfNode && sourceOfNode !== sourceId) setSourceId(sourceOfNode);
+      setPanel("browse");
       if (n.kind === KIND_DIR) {
         navigate(n.path);
       } else {
@@ -215,6 +242,36 @@ export default function App() {
     },
     [navigate, selectFile, sourceId]
   );
+
+  const addTag = useCallback(
+    async (nodeId: number, label: string) => {
+      try {
+        const t = await api<Tag>("/api/tags", {
+          method: "POST",
+          body: JSON.stringify({ node_id: nodeId, label }),
+        });
+        setContent((c) =>
+          c && c.node.id === nodeId
+            ? { ...c, tags: [...c.tags.filter((x) => x.label !== t.label), { ...t, node_id: nodeId }] }
+            : c
+        );
+        setTagsList(null);
+      } catch (e) {
+        setErr(String(e));
+      }
+    },
+    []
+  );
+
+  const removeTag = useCallback(async (tagId: number) => {
+    try {
+      await api<{ removed: number }>(`/api/tags/${tagId}`, { method: "DELETE" });
+      setContent((c) => (c ? { ...c, tags: c.tags.filter((t) => t.id !== tagId) } : c));
+      setTagsList(null);
+    } catch (e) {
+      setErr(String(e));
+    }
+  }, []);
 
   const runGrep = useCallback(async () => {
     const pat = grepPattern.trim();
@@ -269,11 +326,11 @@ export default function App() {
     return out;
   }, [path]);
 
-  const centerMode: "grep" | "search" | "browse" = grepMode
+  const centerMode: "grep" | "search" | "browse" | "timeline" | "tags" = grepMode
     ? "grep"
     : query.trim()
       ? "search"
-      : "browse";
+      : panel;
 
   return (
     <div className="app">
@@ -285,6 +342,28 @@ export default function App() {
           {st?.case ?? ""}
         </div>
         <div className="spacer" />
+        <button
+          className={"btn " + (!grepMode && panel === "timeline" ? "btn-active" : "")}
+          onClick={() => {
+            setGrepMode(false);
+            setQuery("");
+            setPanel(panel === "timeline" ? "browse" : "timeline");
+          }}
+          title="Timeline semua file (mtime)"
+        >
+          Timeline
+        </button>
+        <button
+          className={"btn " + (!grepMode && panel === "tags" ? "btn-active" : "")}
+          onClick={() => {
+            setGrepMode(false);
+            setQuery("");
+            setPanel(panel === "tags" ? "browse" : "tags");
+          }}
+          title="Daftar tag bukti"
+        >
+          Tags
+        </button>
         <button
           className={"btn " + (grepMode ? "btn-active" : "")}
           onClick={() => setGrepMode((v) => !v)}
@@ -343,7 +422,7 @@ export default function App() {
           </div>
 
           <div className="side-foot">
-            <div className="muted small">forlite M1 · lokal 127.0.0.1</div>
+            <div className="muted small">forlite M2 · lokal 127.0.0.1</div>
           </div>
         </aside>
 
@@ -366,13 +445,21 @@ export default function App() {
             <div className="spacer" />
             <input
               className="input search"
-              placeholder="cari nama file…"
+              placeholder={contentSearch ? "cari isi file (FTS5)…" : "cari nama file…"}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
                 if (e.target.value) setGrepMode(false);
               }}
             />
+            <label className="chk" title="Cari isi teks file (indeks FTS5)">
+              <input
+                type="checkbox"
+                checked={contentSearch}
+                onChange={(e) => setContentSearch(e.target.checked)}
+              />
+              isi
+            </label>
             <label className="chk" title="Cari di semua source">
               <input type="checkbox" checked={searchAll} onChange={(e) => setSearchAll(e.target.checked)} />
               semua
@@ -407,6 +494,56 @@ export default function App() {
 
           {centerMode === "grep" ? (
             <GrepView res={grepRes} busy={grepBusy} onClose={() => setGrepMode(false)} />
+          ) : centerMode === "timeline" ? (
+            <TimelineView
+              events={timeline}
+              onOpen={(ev) =>
+                openEntry(
+                  {
+                    id: ev.node_id,
+                    inode: ev.inode,
+                    name: ev.name,
+                    path: ev.path,
+                    kind: ev.kind,
+                    size: ev.size,
+                    mode: ev.mode,
+                    uid: ev.uid,
+                    gid: ev.gid,
+                    mtime: ev.mtime,
+                    deleted: ev.deleted,
+                    volume_id: ev.volume_id,
+                    source_id: ev.source_id,
+                  },
+                  ev.volume_id,
+                  ev.source_id
+                )
+              }
+            />
+          ) : centerMode === "tags" ? (
+            <TagsView
+              tags={tagsList}
+              onOpen={(t) =>
+                openEntry(
+                  {
+                    id: t.node_id,
+                    inode: 0,
+                    name: t.name ?? t.path ?? "",
+                    path: t.path ?? "/",
+                    kind: 1,
+                    size: 0,
+                    mode: 0,
+                    uid: 0,
+                    gid: 0,
+                    mtime: 0,
+                    deleted: !!t.deleted,
+                    volume_id: t.volume_id,
+                    source_id: t.source_id,
+                  },
+                  t.volume_id ?? 0,
+                  t.source_id
+                )
+              }
+            />
           ) : centerMode === "search" ? (
             <SearchView results={searchRes} onOpen={(n) => openEntry(n, n.volume_id ?? volume?.id ?? 0, n.source_id)} />
           ) : !volume ? (
@@ -482,6 +619,8 @@ export default function App() {
               content={content}
               view={view}
               setView={setView}
+              onAddTag={addTag}
+              onRemoveTag={removeTag}
             />
           ) : (
             <div className="preview-empty">
@@ -518,12 +657,97 @@ function SearchView({ results, onOpen }: { results: Node[] | null; onOpen: (n: N
           {results.map((n) => (
             <tr key={`${n.source_id}-${n.id}`} className={"row" + (n.deleted ? " deleted" : "")} onClick={() => onOpen(n)}>
               <td className="name">
-                {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                <span>{n.path}</span>
-                {n.deleted && <span className="tag-del">deleted</span>}
+                <div className="name-line">
+                  {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
+                  <span>{n.path}</span>
+                  {n.deleted && <span className="tag-del">deleted</span>}
+                </div>
+                {n.snippet && <div className="snippet">{n.snippet}</div>}
               </td>
               <td className="num">{n.kind === KIND_DIR ? "—" : fmtSize(n.size)}</td>
               <td className="mono">#{n.source_id}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TimelineView({ events, onOpen }: { events: TimelineEvent[] | null; onOpen: (ev: TimelineEvent) => void }) {
+  if (events === null) return <div className="muted pad">Memuat timeline…</div>;
+  if (events.length === 0)
+    return <div className="muted pad">Belum ada file dengan mtime (atau semua terhapus/di luar rentang).</div>;
+  return (
+    <div className="tablewrap">
+      <div className="result-head">{events.length} kejadian (mtime terbaru dulu)</div>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Waktu</th>
+            <th>Nama</th>
+            <th className="num">Ukuran</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {events.map((ev) => (
+            <tr
+              key={`${ev.volume_id}-${ev.node_id}`}
+              className={"row" + (ev.deleted ? " deleted" : "")}
+              onClick={() => onOpen(ev)}
+            >
+              <td className="mono nowrap">{fmtTime(ev.mtime)}</td>
+              <td className="name">
+                <div className="name-line">
+                  {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
+                  <span>{ev.path}</span>
+                  {ev.deleted && <span className="tag-del">deleted</span>}
+                </div>
+              </td>
+              <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
+              <td className="mono">#{ev.source_id}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TagsView({ tags, onOpen }: { tags: Tag[] | null; onOpen: (t: Tag) => void }) {
+  if (tags === null) return <div className="muted pad">Memuat tag…</div>;
+  if (tags.length === 0)
+    return <div className="muted pad">Belum ada tag. Beri tag dari panel preview file.</div>;
+  return (
+    <div className="tablewrap">
+      <div className="result-head">{tags.length} tag</div>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>Label</th>
+            <th>Path</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tags.map((t) => (
+            <tr
+              key={t.id}
+              className={"row" + (t.deleted ? " deleted" : "")}
+              onClick={() => onOpen(t)}
+            >
+              <td>
+                <span className="chip">{t.label}</span>
+              </td>
+              <td className="name">
+                <div className="name-line">
+                  <FileIcon />
+                  <span>{t.path}</span>
+                  {t.deleted && <span className="tag-del">deleted</span>}
+                </div>
+              </td>
+              <td className="mono">#{t.source_id}</td>
             </tr>
           ))}
         </tbody>
@@ -568,13 +792,19 @@ function Preview({
   content,
   view,
   setView,
+  onAddTag,
+  onRemoveTag,
 }: {
   sel: { node: Node; volumeId: number };
   content: Content | null;
   view: "text" | "hex";
   setView: (v: "text" | "hex") => void;
+  onAddTag: (nodeId: number, label: string) => void;
+  onRemoveTag: (tagId: number) => void;
 }) {
-  const n = sel.node;
+  const n = content?.node ?? sel.node;
+  const [tagInput, setTagInput] = useState("");
+  const tags = content?.tags ?? [];
 
   const bytes = useMemo(() => (content ? b64ToBytes(content.data_base64) : null), [content]);
 
@@ -638,6 +868,30 @@ function Preview({
           <label>Status</label>
           <span>{n.deleted ? "deleted" : "allocated"}</span>
         </div>
+      </div>
+
+      <div className="tags-row">
+        <span className="muted small">Tag:</span>
+        {tags.map((t) => (
+          <span key={t.id} className="chip">
+            {t.label}
+            <button className="chip-x" onClick={() => onRemoveTag(t.id)} title="hapus tag">
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          className="tag-input"
+          placeholder="+ tag (Enter)"
+          value={tagInput}
+          onChange={(e) => setTagInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && tagInput.trim()) {
+              onAddTag(n.id, tagInput.trim());
+              setTagInput("");
+            }
+          }}
+        />
       </div>
 
       <div className="tabs">

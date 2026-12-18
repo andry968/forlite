@@ -1,12 +1,19 @@
 pub mod cache;
+pub mod compress;
+pub mod cpio;
 pub mod db;
+pub mod ext4;
 pub mod fsprobe;
 pub mod image;
 pub mod index;
+pub mod lvm;
 pub mod ops;
 pub mod partition;
 pub mod scan;
+pub mod squashfs;
+pub mod textindex;
 pub mod vdi;
+pub mod view;
 pub mod vmdk;
 
 pub use db::Db;

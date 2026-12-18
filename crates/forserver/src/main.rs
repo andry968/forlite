@@ -96,6 +96,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/dir", get(api_dir))
         .route("/api/content", get(api_content))
         .route("/api/search", get(api_search))
+        .route("/api/search-content", get(api_search_content))
+        .route("/api/timeline", get(api_timeline))
+        .route("/api/tags", get(api_tags).post(api_add_tag))
+        .route("/api/tags/{id}", axum::routing::delete(api_del_tag))
         .route("/api/grep", post(api_grep))
         .route("/api/events", get(api_events))
         .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
@@ -172,6 +176,7 @@ async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
                     "length": vol.length,
                     "fs_type": vol.fs_type,
                     "label": vol.label,
+                    "name": vol.name,
                     "stats": {
                         "total": stt.total, "dirs": stt.dirs, "files": stt.files,
                         "deleted": stt.deleted, "bytes": stt.bytes
@@ -346,32 +351,34 @@ async fn api_content(
 ) -> Result<Json<Value>, ApiErr> {
     let db = st.db.clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let (node, work_path, sector_offset) = {
+        let (node, src_rec, vol_rec, tags) = {
             let d = db.lock().unwrap();
             let node = d
                 .find_path(q.volume_id, &q.path)?
                 .ok_or_else(|| anyhow::anyhow!("path tidak ditemukan"))?;
-            // cari source lewat volume_id
-            let mut found: Option<(String, i64)> = None;
-            for s in d.sources()? {
-                for vol in d.volumes(s.id)? {
-                    if vol.id == q.volume_id {
-                        found = Some((s.work().to_string(), vol.offset));
-                    }
-                }
-            }
-            let (work, off) = found.ok_or_else(|| anyhow::anyhow!("volume tidak ditemukan"))?;
-            (node, work, off as u64)
+            let vol = d
+                .volume_by_id(q.volume_id)?
+                .ok_or_else(|| anyhow::anyhow!("volume tidak ditemukan"))?;
+            let src = d
+                .source_by_id(vol.source_id)?
+                .ok_or_else(|| anyhow::anyhow!("source tidak ditemukan"))?;
+            let tags: Vec<Value> = d
+                .tags_for_node(node.id)?
+                .iter()
+                .map(tag_json)
+                .collect();
+            (node, src, vol, tags)
         };
 
         let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
-        let bytes = ops::read_file_head(&work_path, sector_offset / 512, node.inode, limit)?;
+        let bytes = ops::read_node_head(&src_rec, &vol_rec, &node, limit)?;
         let total = node.size.max(0) as usize;
         let truncated = total > bytes.len();
         let textual = looks_text(&bytes);
         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
         Ok(json!({
             "node": node_json(&node),
+            "tags": tags,
             "preview": if textual { "text" } else { "hex" },
             "bytes_returned": bytes.len(),
             "truncated": truncated,
@@ -418,6 +425,222 @@ async fn api_search(
             }
         }
         Ok(json!({ "results": out }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct SearchContentQuery {
+    q: String,
+    source_id: Option<i64>,
+    volume_id: Option<i64>,
+    limit: Option<usize>,
+}
+
+async fn api_search_content(
+    State(st): State<App>,
+    Query(q): Query<SearchContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let limit = q.limit.unwrap_or(100).min(1000);
+        let fq = forcore::db::fts_query(&q.q);
+        if fq.trim().is_empty() {
+            return Ok(json!({ "results": [] }));
+        }
+        let mut out = Vec::new();
+        for s in d.sources()? {
+            if let Some(sid) = q.source_id {
+                if s.id != sid {
+                    continue;
+                }
+            }
+            for vol in d.volumes(s.id)? {
+                if let Some(vid) = q.volume_id {
+                    if vol.id != vid {
+                        continue;
+                    }
+                }
+                if out.len() >= limit {
+                    break;
+                }
+                let remaining = limit - out.len();
+                let hits = match d.search_content(Some(vol.id), &fq, remaining) {
+                    Ok(h) => h,
+                    Err(_) => continue,
+                };
+                for h in hits {
+                    let mut j = node_json(&h.node);
+                    j["volume_id"] = json!(vol.id);
+                    j["source_id"] = json!(s.id);
+                    j["snippet"] = json!(h.snippet);
+                    out.push(j);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(json!({ "results": out }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct TimelineQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+    source_id: Option<i64>,
+    volume_id: Option<i64>,
+    dirs: Option<bool>,
+    deleted: Option<bool>,
+    limit: Option<usize>,
+}
+
+async fn api_timeline(
+    State(st): State<App>,
+    Query(q): Query<TimelineQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let limit = q.limit.unwrap_or(300).min(5000);
+        let from = q.from.unwrap_or(0);
+        let to = q.to.unwrap_or(i64::MAX / 2);
+        let mut rows: Vec<forcore::db::TimelineRow> = Vec::new();
+        for s in d.sources()? {
+            if let Some(sid) = q.source_id {
+                if s.id != sid {
+                    continue;
+                }
+            }
+            for vol in d.volumes(s.id)? {
+                if let Some(vid) = q.volume_id {
+                    if vol.id != vid {
+                        continue;
+                    }
+                }
+                if let Ok(mut r) = d.timeline(
+                    Some(vol.id),
+                    from,
+                    to,
+                    q.dirs.unwrap_or(false),
+                    q.deleted.unwrap_or(false),
+                    limit,
+                ) {
+                    rows.append(&mut r);
+                }
+            }
+        }
+        rows.sort_by(|a, b| b.mtime.cmp(&a.mtime).then(b.id.cmp(&a.id)));
+        rows.truncate(limit);
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "node_id": r.id,
+                    "volume_id": r.volume_id,
+                    "source_id": r.source_id,
+                    "inode": r.inode,
+                    "name": r.name,
+                    "path": r.path,
+                    "kind": r.kind,
+                    "size": r.size,
+                    "mode": r.mode,
+                    "uid": r.uid,
+                    "gid": r.gid,
+                    "atime": r.atime,
+                    "mtime": r.mtime,
+                    "ctime": r.ctime,
+                    "crtime": r.crtime,
+                    "deleted": r.deleted,
+                })
+            })
+            .collect();
+        Ok(json!({ "events": items }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+fn tag_json(t: &forcore::db::TagView) -> Value {
+    json!({
+        "id": t.id,
+        "node_id": t.node_id,
+        "label": t.label,
+        "created_at": t.created_at,
+        "path": t.path,
+        "name": t.name,
+        "volume_id": t.volume_id,
+        "source_id": t.source_id,
+        "deleted": t.deleted,
+    })
+}
+
+#[derive(Deserialize)]
+struct TagsQuery {
+    node_id: Option<i64>,
+    label: Option<String>,
+}
+
+async fn api_tags(
+    State(st): State<App>,
+    Query(q): Query<TagsQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let tags = match (q.node_id, &q.label) {
+            (Some(nid), _) => d.tags_for_node(nid)?,
+            (None, Some(l)) => d.nodes_by_tag(l, 1000)?,
+            (None, None) => d.all_tags()?,
+        };
+        Ok(json!({ "tags": tags.iter().map(tag_json).collect::<Vec<_>>() }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct AddTagReq {
+    node_id: i64,
+    label: String,
+}
+
+async fn api_add_tag(
+    State(st): State<App>,
+    Json(req): Json<AddTagReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.label.trim().is_empty() {
+        return Err(ApiErr(anyhow::anyhow!("label kosong")));
+    }
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let id = d.add_tag(req.node_id, &req.label)?;
+        Ok(json!({ "id": id, "node_id": req.node_id, "label": req.label.trim() }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+async fn api_del_tag(
+    State(st): State<App>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let n = d.remove_tag_by_id(id)?;
+        Ok(json!({ "removed": n }))
     })
     .await
     .map_err(|e| ApiErr(e.into()))??;
