@@ -102,6 +102,35 @@ snapshot/RAID LVM.
 
 ## Pakai
 
+### Jalankan cepat (`./run.sh`)
+
+```bash
+./run.sh                  # cek/install dependency, update, build jika perlu, start server
+./run.sh --port 8790 --case /tmp/case.db --no-open
+./run.sh --status         # cek server yang berjalan
+./run.sh --stop           # hentikan server dari pidfile
+```
+
+`run.sh` otomatis:
+1. memeriksa dan menginstall tool yang belum ada (Rust via rustup bila
+   `cargo` belum ada, Node.js 18+/npm lewat apt bila belum ada, tool dasar,
+   serta Sleuth Kit opsional untuk fallback E01/NTFS/FAT);
+2. menjalankan `git fetch`/`git pull --ff-only` bila ada upstream yang lebih
+   baru dan working tree bersih (`--no-update` untuk melewati);
+3. menginstall ulang dependensi npm bila `package.json`/lockfile berubah,
+   build ulang `web/dist` bila sumber frontend berubah, dan build ulang
+   binary release bila sumber Rust / `web/dist` berubah (`--rebuild` untuk
+   paksa build ulang);
+4. menjalankan `forlite-server` di background (atau `--foreground`/`-f`),
+   menunggu health-check `/api/state`, lalu menampilkan banner berisi status
+   RUNNING, URL lokal + token, path case, PID, path log, cara mengikuti log,
+   dan cara menghentikan server.
+
+Log server ditulis ke `logs/forlite.log` (bisa diubah lewat
+`FORLITE_LOG_DIR`/`FORLITE_LOG_FILE`), pid/URL ke `logs/forlite.pid` dan
+`logs/forlite.url`. `FORLITE_PORT`, `FORLITE_CASE`, dan `FORLITE_TOKEN`
+juga bisa dipakai lewat environment.
+
 ### CLI
 
 ```bash
