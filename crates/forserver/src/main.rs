@@ -99,6 +99,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/state", get(api_state))
         .route("/api/sources", post(api_add_source))
         .route("/api/dir", get(api_dir))
+        .route("/api/tree", get(api_tree))
+        .route("/api/browse", get(api_browse))
         .route("/api/content", get(api_content))
         .route("/api/search", get(api_search))
         .route("/api/search-content", get(api_search_content))
@@ -338,6 +340,169 @@ async fn api_dir(State(st): State<App>, Query(q): Query<DirQuery>) -> Result<Jso
         let d = db.lock().unwrap();
         let nodes = d.list_dir(q.volume_id, &q.path, q.limit.unwrap_or(500), q.deleted)?;
         Ok(json!({ "path": q.path, "nodes": nodes.iter().map(node_json).collect::<Vec<_>>() }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct TreeQuery {
+    volume_id: i64,
+}
+
+/// Semua node satu volume sekaligus untuk tampilan tree di UI (bukan lazy
+/// per-direktori), supaya seluruh struktur langsung terlihat tanpa klik.
+async fn api_tree(
+    State(st): State<App>,
+    Query(q): Query<TreeQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let d = db.lock().unwrap();
+        let nodes = d.nodes_for_volume(q.volume_id)?;
+        Ok(json!({
+            "nodes": nodes.iter().map(node_json).collect::<Vec<_>>(),
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct BrowseQuery {
+    path: Option<String>,
+}
+
+fn browse_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn is_image_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    const EXTS: &[&str] = &[
+        ".img", ".dd", ".raw", ".bin", ".vmdk", ".vdi", ".e01", ".ex01", ".l01", ".qcow2",
+        ".vhdx", ".vhd", ".iso", ".dmg", ".lvm", ".001", ".aff", ".ad1",
+    ];
+    EXTS.iter().any(|e| l.ends_with(e))
+}
+
+/// Dialog browse path GUI: daftar direktori/file di filesystem lokal server
+/// (tetap di belakang token sesi + bind 127.0.0.1).
+async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr> {
+    let raw = q.path.unwrap_or_default().trim().to_string();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let home = browse_home();
+        let mut p = if raw.is_empty() {
+            home.clone()
+        } else if raw == "~" {
+            home.clone()
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            home.join(rest)
+        } else {
+            PathBuf::from(&raw)
+        };
+        if p.is_relative() {
+            p = std::env::current_dir()?.join(p);
+        }
+        let meta = std::fs::metadata(&p)
+            .map_err(|e| anyhow::anyhow!("tidak bisa mengakses `{}`: {e}", p.display()))?;
+        if meta.is_file() {
+            // Kalau user mengetik path file, buka direktori induknya.
+            p = p
+                .parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| anyhow::anyhow!("path file tidak punya direktori induk"))?;
+        } else if !meta.is_dir() {
+            anyhow::bail!("`{}` bukan direktori atau file biasa", p.display());
+        }
+        let dir = std::fs::canonicalize(&p).unwrap_or(p);
+
+        let mut rows: Vec<(bool, bool, bool, String, PathBuf, u64, bool)> = Vec::new();
+        let rd = std::fs::read_dir(&dir)
+            .map_err(|e| anyhow::anyhow!("tidak bisa membaca `{}`: {e}", dir.display()))?;
+        let mut truncated = false;
+        for e in rd {
+            let Ok(e) = e else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path();
+            let meta = match std::fs::metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let is_dir = meta.is_dir();
+            let symlink = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
+            let image = !is_dir && is_image_name(&name);
+            let hidden = name.starts_with('.');
+            if rows.len() >= 5000 {
+                truncated = true;
+                break;
+            }
+            rows.push((
+                is_dir,
+                image,
+                hidden,
+                name,
+                path,
+                if is_dir { 0 } else { meta.len() },
+                symlink,
+            ));
+        }
+        rows.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.to_lowercase().cmp(&b.3.to_lowercase()))
+        });
+
+        let mut shortcuts: Vec<Value> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let mut push_sc = |name: &str, path: PathBuf| {
+            if !path.is_dir() {
+                return;
+            }
+            let ps = path.to_string_lossy().to_string();
+            if seen.contains(&ps) {
+                return;
+            }
+            seen.push(ps.clone());
+            shortcuts.push(json!({ "name": name, "path": ps }));
+        };
+        push_sc("Home", home);
+        push_sc("Root /", PathBuf::from("/"));
+        push_sc("/tmp", PathBuf::from("/tmp"));
+        push_sc("/mnt", PathBuf::from("/mnt"));
+        push_sc("/media", PathBuf::from("/media"));
+        push_sc("/run/media", PathBuf::from("/run/media"));
+        if let Ok(cwd) = std::env::current_dir() {
+            push_sc("Folder kerja", cwd);
+        }
+
+        let entries: Vec<Value> = rows
+            .iter()
+            .map(|(is_dir, image, hidden, name, path, size, symlink)| {
+                json!({
+                    "name": name,
+                    "path": path.to_string_lossy(),
+                    "is_dir": is_dir,
+                    "is_image": image,
+                    "hidden": hidden,
+                    "size": size,
+                    "symlink": symlink,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "path": dir.to_string_lossy(),
+            "parent": dir.parent().map(|p| p.to_string_lossy().to_string()),
+            "shortcuts": shortcuts,
+            "entries": entries,
+            "truncated": truncated,
+        }))
     })
     .await
     .map_err(|e| ApiErr(e.into()))??;

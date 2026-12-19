@@ -3,6 +3,8 @@ import {
   api,
   apiText,
   token,
+  type BrowseEntry,
+  type BrowseResult,
   type CaseState,
   type Content,
   type DeletedFinding,
@@ -13,6 +15,7 @@ import {
   type Source,
   type Tag,
   type TimelineEvent,
+  type TreeResult,
   type TriageReport,
 } from "./api";
 
@@ -68,6 +71,64 @@ function parentOf(p: string): string {
   return i <= 0 ? "/" : p.slice(0, i);
 }
 
+type TreeNode = {
+  node: Node;
+  children: TreeNode[];
+};
+
+type TreeBuild = {
+  roots: TreeNode[];
+  dirIds: number[];
+  total: number;
+};
+
+type FlatRow = {
+  t: TreeNode;
+  depth: number;
+  hasChildren: boolean;
+  open: boolean;
+};
+
+const TREE_ROW_H = 27;
+
+/// Susun daftar node flat dari DB menjadi pohon; folder selalu di atas,
+/// lalu nama natural (case-insensitive). Anak yatim ditempel di root supaya
+/// tetap terlihat, bukan hilang.
+function buildTree(nodes: Node[]): TreeBuild {
+  const items: TreeNode[] = [];
+  const dirByPath = new Map<string, TreeNode>();
+  for (const n of nodes) {
+    if (n.name === "$OrphanFiles" || n.path === "/" || n.path.startsWith("/$OrphanFiles/")) continue;
+    const tn: TreeNode = { node: n, children: [] };
+    items.push(tn);
+    if (n.kind === KIND_DIR && !dirByPath.has(n.path)) dirByPath.set(n.path, tn);
+  }
+  const roots: TreeNode[] = [];
+  for (const tn of items) {
+    const p = parentOf(tn.node.path);
+    if (p === "/" || p === tn.node.path) {
+      roots.push(tn);
+      continue;
+    }
+    const par = dirByPath.get(p);
+    if (par && par !== tn) par.children.push(tn);
+    else roots.push(tn);
+  }
+  const sortRec = (list: TreeNode[]) => {
+    list.sort((a, b) => {
+      const ad = a.node.kind === KIND_DIR ? 0 : 1;
+      const bd = b.node.kind === KIND_DIR ? 0 : 1;
+      if (ad !== bd) return ad - bd;
+      return a.node.name.localeCompare(b.node.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+    for (const t of list) if (t.children.length) sortRec(t.children);
+  };
+  sortRec(roots);
+  const dirIds: number[] = [];
+  for (const tn of items) if (tn.node.kind === KIND_DIR) dirIds.push(tn.node.id);
+  return { roots, dirIds, total: items.length };
+}
+
 function FolderIcon() {
   return (
     <svg className="ico dir" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
@@ -88,8 +149,12 @@ function FileIcon() {
 export default function App() {
   const [st, setSt] = useState<CaseState | null>(null);
   const [sourceId, setSourceId] = useState<number | null>(null);
-  const [path, setPath] = useState("/");
-  const [entries, setEntries] = useState<Node[]>([]);
+  const [tree, setTree] = useState<TreeBuild | null>(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const [revealId, setRevealId] = useState<number | null>(null);
+  const [revealSeq, setRevealSeq] = useState(0);
+  const [browseOpen, setBrowseOpen] = useState(false);
   const [selected, setSelected] = useState<{ node: Node; volumeId: number } | null>(null);
   const [content, setContent] = useState<Content | null>(null);
   const [view, setView] = useState<"text" | "hex">("text");
@@ -164,7 +229,7 @@ export default function App() {
   const pickSource = useCallback((id: number) => {
     if (id === sourceId) return;
     setSourceId(id);
-    setPath("/");
+    setCollapsed(new Set());
     setSelected(null);
     setContent(null);
     setQuery("");
@@ -174,24 +239,34 @@ export default function App() {
     setPanel("browse");
   }, [sourceId]);
 
+  // Muat seluruh pohon satu volume sekaligus supaya semua folder/file
+  // langsung terlihat di tree (tanpa klik satu per satu).
   useEffect(() => {
     if (!volume) {
-      setEntries([]);
+      setTree(null);
+      setTreeLoading(false);
       return;
     }
     let cancel = false;
-    api<{ nodes: Node[] }>(`/api/dir?volume_id=${volume.id}&path=${encodeURIComponent(path)}`)
+    setTreeLoading(true);
+    setTree(null);
+    api<TreeResult>(`/api/tree?volume_id=${volume.id}`)
       .then((r) => {
-        // $OrphanFiles adalah direktori virtual Sleuth Kit, bukan entri nyata.
-        if (!cancel) setEntries(r.nodes.filter((n) => n.name !== "$OrphanFiles"));
+        if (cancel) return;
+        setTree(buildTree(r.nodes));
+        setTreeLoading(false);
       })
-      .catch((e) => setErr(String(e)));
+      .catch((e) => {
+        if (cancel) return;
+        setErr(String(e));
+        setTreeLoading(false);
+      });
     return () => {
       cancel = true;
     };
     // volume?.fs_type / stats.total berubah setelah unlock LUKS (id tetap),
-    // jadi ikut jadi dependency agar daftar direktori di-refresh.
-  }, [volume?.id, path, volume?.fs_type, volume?.stats.total]);
+    // jadi ikut jadi dependency agar tree di-refresh.
+  }, [volume?.id, volume?.fs_type, volume?.stats.total]);
 
   // pencarian nama (debounce)
   useEffect(() => {
@@ -253,26 +328,27 @@ export default function App() {
     []
   );
 
-  const navigate = useCallback((p: string) => {
-    setPath(p);
-    setSelected(null);
-    setContent(null);
-    setQuery("");
-    setPanel("browse");
-  }, []);
-
   const openEntry = useCallback(
     (n: Node, volumeId: number, sourceOfNode?: number) => {
       if (sourceOfNode && sourceOfNode !== sourceId) setSourceId(sourceOfNode);
       setPanel("browse");
-      if (n.kind === KIND_DIR) {
-        navigate(n.path);
-      } else {
-        setPath(parentOf(n.path));
+      setRevealId(n.id || null);
+      setRevealSeq((v) => v + 1);
+      if (n.kind !== KIND_DIR) {
         void selectFile(n, volumeId);
       }
     },
-    [navigate, selectFile, sourceId]
+    [selectFile, sourceId]
+  );
+
+  // Klik file di tree: pilih untuk preview tanpa menggulir ulang tree.
+  const openTreeFile = useCallback(
+    (n: Node) => {
+      if (!volume) return;
+      setPanel("browse");
+      void selectFile(n, volume.id);
+    },
+    [volume, selectFile]
   );
 
   const addTag = useCallback(
@@ -415,18 +491,6 @@ export default function App() {
     URL.revokeObjectURL(url);
   }, [reportPreview, reportFormat]);
 
-  const crumbs = useMemo(() => {
-    if (path === "/") return [{ label: "/", path: "/" }];
-    const parts = path.split("/").filter(Boolean);
-    const out = [{ label: "/", path: "/" }];
-    let acc = "";
-    for (const p of parts) {
-      acc += "/" + p;
-      out.push({ label: p, path: acc });
-    }
-    return out;
-  }, [path]);
-
   const openFinding = useCallback(
     (source_id: number, volume_id: number, path: string, node_id: number | undefined, deleted: boolean) => {
       const name = path.split("/").pop() || path;
@@ -458,6 +522,23 @@ export default function App() {
     : query.trim()
       ? "search"
       : panel;
+
+  const viewLabel =
+    centerMode === "browse"
+      ? src
+        ? `${src.path.split("/").pop() || src.path}${volume?.label ? ` · ${volume.label}` : ""}`
+        : "Browse"
+      : centerMode === "search"
+        ? "Hasil pencarian"
+        : centerMode === "timeline"
+          ? "Timeline"
+          : centerMode === "tags"
+            ? "Tag bukti"
+            : centerMode === "triage"
+              ? "Triage CTF"
+              : centerMode === "report"
+                ? "Report case"
+                : "Grep byte mentah";
 
   return (
     <div className="app">
@@ -524,7 +605,48 @@ export default function App() {
 
       <div className="body">
         <aside className="sidebar">
-          <div className="side-title">SOURCES</div>
+          <div className="add-box">
+            <div className="side-title">TAMBAH DATA SOURCE</div>
+            <div className="path-pick-row">
+              <input
+                className="input"
+                placeholder="/path/ke/image.img"
+                value={addPath}
+                onChange={(e) => setAddPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void addSource();
+                }}
+                disabled={adding}
+              />
+              <button
+                className="btn browse-btn"
+                onClick={() => setBrowseOpen(true)}
+                title="Buka dialog browse path file di filesystem"
+                disabled={adding}
+              >
+                Browse…
+              </button>
+            </div>
+            <input
+              className="input"
+              type="password"
+              placeholder="passphrase LUKS (opsional)"
+              value={addPass}
+              onChange={(e) => setAddPass(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void addSource();
+              }}
+              disabled={adding}
+            />
+            <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
+              {adding ? "Mengindeks…" : "Tambah & index"}
+            </button>
+          </div>
+
+          <div className="side-title sources-title">
+            <span>SOURCES</span>
+            <span className="sources-count">{st?.sources.length ?? 0}</span>
+          </div>
           <div className="source-list">
             {(st?.sources ?? []).map((s) => {
               const v = s.volumes[0];
@@ -550,36 +672,8 @@ export default function App() {
               );
             })}
             {(st?.sources ?? []).length === 0 && (
-              <div className="muted small">Belum ada source.</div>
+              <div className="muted small pad-side">Belum ada source.</div>
             )}
-          </div>
-
-          <div className="add-box">
-            <div className="side-title">ADD DATA SOURCE</div>
-            <input
-              className="input"
-              placeholder="/path/ke/image.img | .vdi | .vmdk"
-              value={addPath}
-              onChange={(e) => setAddPath(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addSource();
-              }}
-              disabled={adding}
-            />
-            <input
-              className="input"
-              type="password"
-              placeholder="passphrase LUKS (opsional)"
-              value={addPass}
-              onChange={(e) => setAddPass(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addSource();
-              }}
-              disabled={adding}
-            />
-            <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
-              {adding ? "Mengindeks…" : "Tambah & index"}
-            </button>
           </div>
 
           <div className="side-foot">
@@ -589,20 +683,9 @@ export default function App() {
 
         <main className="center">
           <div className="pathbar">
-            {crumbs.map((c, i) => (
-              <span key={c.path}>
-                {i > 0 && <span className="sep">/</span>}
-                <button
-                  className="crumb"
-                  onClick={() => {
-                    setGrepMode(false);
-                    navigate(c.path);
-                  }}
-                >
-                  {c.label}
-                </button>
-              </span>
-            ))}
+            <div className="pathbar-label" title={centerMode === "browse" ? src?.path ?? "" : viewLabel}>
+              {viewLabel}
+            </div>
             <div className="spacer" />
             <input
               className="input search"
@@ -766,65 +849,41 @@ export default function App() {
           ) : !volume ? (
             <div className="empty">
               <h2>Belum ada evidence</h2>
-              <p>Tambahkan path image / folder di panel kiri. Langsung diindeks, tanpa langkah host.</p>
+              <p>Pilih file image lewat tombol Browse di kiri atas. Langsung diindeks, tanpa langkah host.</p>
+              <button className="btn btn-primary" onClick={() => setBrowseOpen(true)}>
+                Browse file…
+              </button>
             </div>
           ) : (
-            <div className="tablewrap">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>Nama</th>
-                    <th className="num">Ukuran</th>
-                    <th>Mode</th>
-                    <th>Uid:Gid</th>
-                    <th>Diubah</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {path !== "/" && (
-                    <tr className="row" onClick={() => navigate(parentOf(path))}>
-                      <td>
-                        <FolderIcon /> ..
-                      </td>
-                      <td className="num">—</td>
-                      <td></td>
-                      <td></td>
-                      <td></td>
-                    </tr>
-                  )}
-                  {entries.map((n) => (
-                    <tr
-                      key={n.id}
-                      className={
-                        "row" +
-                        (selected?.node.id === n.id ? " selected" : "") +
-                        (n.deleted ? " deleted" : "")
-                      }
-                      onClick={() => openEntry(n, volume.id)}
-                    >
-                      <td className="name">
-                        {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                        <span>{n.name}</span>
-                        {n.deleted && <span className="tag-del">deleted</span>}
-                      </td>
-                      <td className="num">{n.kind === KIND_DIR ? "—" : fmtSize(n.size)}</td>
-                      <td className="mono">{modeString(n.kind, n.mode)}</td>
-                      <td className="mono">
-                        {n.uid}:{n.gid}
-                      </td>
-                      <td className="mono">{fmtTime(n.mtime)}</td>
-                    </tr>
-                  ))}
-                  {entries.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="muted pad">
-                        (direktori kosong)
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <TreeView
+              key={volume.id}
+              roots={tree?.roots ?? null}
+              total={tree?.total ?? 0}
+              loading={treeLoading}
+              collapsed={collapsed}
+              onToggle={(id) =>
+                setCollapsed((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onExpandAll={() => setCollapsed(new Set())}
+              onCollapseAll={() => setCollapsed(new Set(tree?.dirIds ?? []))}
+              onExpandIds={(ids) =>
+                setCollapsed((prev) => {
+                  if (!ids.some((id) => prev.has(id))) return prev;
+                  const next = new Set(prev);
+                  for (const id of ids) next.delete(id);
+                  return next;
+                })
+              }
+              selectedId={selected?.node.id}
+              onOpenFile={openTreeFile}
+              revealId={revealId}
+              revealSeq={revealSeq}
+            />
           )}
         </main>
 
@@ -847,6 +906,17 @@ export default function App() {
         </aside>
       </div>
 
+      {browseOpen && (
+        <BrowseDialog
+          initialPath={addPath.trim()}
+          onClose={() => setBrowseOpen(false)}
+          onPick={(p) => {
+            setAddPath(p);
+            setBrowseOpen(false);
+          }}
+        />
+      )}
+
       {err && (
         <div className="toast" onClick={() => setErr(null)} title="klik untuk menutup">
           {err}
@@ -863,6 +933,11 @@ function SearchView({ results, onOpen }: { results: Node[] | null; onOpen: (n: N
     <div className="tablewrap">
       <div className="result-head">{results.length} hasil</div>
       <table className="tbl">
+        <colgroup>
+          <col />
+          <col className="col-size" />
+          <col className="col-src" />
+        </colgroup>
         <thead>
           <tr>
             <th>Path</th>
@@ -873,10 +948,10 @@ function SearchView({ results, onOpen }: { results: Node[] | null; onOpen: (n: N
         <tbody>
           {results.map((n) => (
             <tr key={`${n.source_id}-${n.id}`} className={"row" + (n.deleted ? " deleted" : "")} onClick={() => onOpen(n)}>
-              <td className="name">
+              <td className="namecell">
                 <div className="name-line">
                   {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                  <span>{n.path}</span>
+                  <span className="path-text" title={n.path}>{n.path}</span>
                   {n.deleted && <span className="tag-del">deleted</span>}
                 </div>
                 {n.snippet && <div className="snippet">{n.snippet}</div>}
@@ -898,11 +973,17 @@ function TimelineView({ events, onOpen }: { events: TimelineEvent[] | null; onOp
   return (
     <div className="tablewrap">
       <div className="result-head">{events.length} kejadian (mtime terbaru dulu)</div>
-      <table className="tbl">
+      <table className="tbl timeline-tbl">
+        <colgroup>
+          <col className="col-time" />
+          <col />
+          <col className="col-size" />
+          <col className="col-src" />
+        </colgroup>
         <thead>
           <tr>
             <th>Waktu</th>
-            <th>Nama</th>
+            <th>Nama / Path</th>
             <th className="num">Ukuran</th>
             <th>Source</th>
           </tr>
@@ -914,11 +995,13 @@ function TimelineView({ events, onOpen }: { events: TimelineEvent[] | null; onOp
               className={"row" + (ev.deleted ? " deleted" : "")}
               onClick={() => onOpen(ev)}
             >
-              <td className="mono nowrap">{fmtTime(ev.mtime)}</td>
-              <td className="name">
+              <td className="mono nowrap tl-time">{fmtTime(ev.mtime)}</td>
+              <td className="namecell">
                 <div className="name-line">
                   {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                  <span>{ev.path}</span>
+                  <span className="path-text" title={ev.path}>
+                    {ev.path}
+                  </span>
                   {ev.deleted && <span className="tag-del">deleted</span>}
                 </div>
               </td>
@@ -940,6 +1023,11 @@ function TagsView({ tags, onOpen }: { tags: Tag[] | null; onOpen: (t: Tag) => vo
     <div className="tablewrap">
       <div className="result-head">{tags.length} tag</div>
       <table className="tbl">
+        <colgroup>
+          <col className="col-tag" />
+          <col />
+          <col className="col-src" />
+        </colgroup>
         <thead>
           <tr>
             <th>Label</th>
@@ -957,10 +1045,10 @@ function TagsView({ tags, onOpen }: { tags: Tag[] | null; onOpen: (t: Tag) => vo
               <td>
                 <span className="chip">{t.label}</span>
               </td>
-              <td className="name">
+              <td className="namecell">
                 <div className="name-line">
                   <FileIcon />
-                  <span>{t.path}</span>
+                  <span className="path-text" title={t.path}>{t.path}</span>
                   {t.deleted && <span className="tag-del">deleted</span>}
                 </div>
               </td>
@@ -1186,6 +1274,376 @@ function ReportView({
       ) : (
         <pre className="report-pre">{preview}</pre>
       )}
+    </div>
+  );
+}
+
+function flattenTree(roots: TreeNode[], collapsed: Set<number>): FlatRow[] {
+  const out: FlatRow[] = [];
+  const stack: { t: TreeNode; depth: number }[] = [];
+  for (let i = roots.length - 1; i >= 0; i--) stack.push({ t: roots[i], depth: 0 });
+  while (stack.length) {
+    const cur = stack.pop()!;
+    const hasChildren = cur.t.children.length > 0;
+    const open = hasChildren && !collapsed.has(cur.t.node.id);
+    out.push({ t: cur.t, depth: cur.depth, hasChildren, open });
+    if (open) {
+      for (let i = cur.t.children.length - 1; i >= 0; i--) {
+        stack.push({ t: cur.t.children[i], depth: cur.depth + 1 });
+      }
+    }
+  }
+  return out;
+}
+
+function TreeView({
+  roots,
+  total,
+  loading,
+  collapsed,
+  onToggle,
+  onExpandAll,
+  onCollapseAll,
+  onExpandIds,
+  selectedId,
+  onOpenFile,
+  revealId,
+  revealSeq,
+}: {
+  roots: TreeNode[] | null;
+  total: number;
+  loading: boolean;
+  collapsed: Set<number>;
+  onToggle: (id: number) => void;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
+  onExpandIds: (ids: number[]) => void;
+  selectedId?: number;
+  onOpenFile: (n: Node) => void;
+  revealId: number | null;
+  revealSeq: number;
+}) {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(640);
+  const rows = useMemo(() => (roots ? flattenTree(roots, collapsed) : []), [roots, collapsed]);
+  const rowsRef = useRef<FlatRow[]>(rows);
+  rowsRef.current = rows;
+  const lastReveal = useRef(0);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const update = () => setViewport(el.clientHeight || 640);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [roots === null]);
+
+  // Saat reveal dari search/timeline/triage: buka hanya leluhur target,
+  // lalu gulir baris target ke tengah tanpa mengganggu collapse lain.
+  useEffect(() => {
+    if (!revealId || !roots || revealSeq === lastReveal.current) return;
+    lastReveal.current = revealSeq;
+    const parent = new Map<number, number | null>();
+    const stack: { t: TreeNode; p: number | null }[] = [];
+    for (const r of roots) stack.push({ t: r, p: null });
+    let found = false;
+    while (stack.length) {
+      const { t, p } = stack.pop()!;
+      parent.set(t.node.id, p);
+      if (t.node.id === revealId) found = true;
+      for (const c of t.children) stack.push({ t: c, p: t.node.id });
+    }
+    if (!found) return;
+    const anc: number[] = [];
+    let cur = parent.get(revealId) ?? null;
+    while (cur !== null) {
+      anc.push(cur);
+      cur = parent.get(cur) ?? null;
+    }
+    if (anc.length) onExpandIds(anc);
+    const scrollNow = () => {
+      const idx = rowsRef.current.findIndex((r) => r.t.node.id === revealId);
+      const el = scrollerRef.current;
+      if (idx < 0 || !el) return;
+      el.scrollTop = Math.max(0, idx * TREE_ROW_H - el.clientHeight / 2 + TREE_ROW_H);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(scrollNow));
+  }, [revealId, revealSeq, roots, onExpandIds]);
+
+  if (loading) return <div className="muted pad">Memuat pohon direktori…</div>;
+  if (!roots) return <div className="muted pad">Belum ada volume yang bisa dibaca.</div>;
+
+  const start = Math.max(0, Math.floor(scrollTop / TREE_ROW_H) - 10);
+  const end = Math.min(rows.length, start + Math.ceil(viewport / TREE_ROW_H) + 24);
+  const slice = rows.slice(start, end);
+
+  return (
+    <div className="tree-wrap">
+      <div className="tree-toolbar">
+        <span className="tree-count">{total.toLocaleString()} entri</span>
+        <div className="spacer" />
+        <button className="btn small" onClick={onExpandAll} title="Buka semua folder">
+          Buka semua
+        </button>
+        <button className="btn small" onClick={onCollapseAll} title="Tutup semua folder">
+          Tutup semua
+        </button>
+      </div>
+      <div
+        className="tree-scroll"
+        ref={scrollerRef}
+        onScroll={(e) => setScrollTop((e.target as HTMLDivElement).scrollTop)}
+      >
+        {rows.length === 0 ? (
+          <div className="muted pad">(volume kosong)</div>
+        ) : (
+          <div className="tree-virtual" style={{ height: rows.length * TREE_ROW_H }}>
+            {slice.map((r, i) => {
+              const n = r.t.node;
+              const isDir = n.kind === KIND_DIR;
+              return (
+                <div
+                  key={n.id}
+                  className={
+                    "tree-row" +
+                    (selectedId === n.id ? " selected" : "") +
+                    (n.deleted ? " deleted" : "")
+                  }
+                  style={{
+                    top: (start + i) * TREE_ROW_H,
+                    height: TREE_ROW_H,
+                    paddingLeft: 8 + r.depth * 16,
+                  }}
+                  title={n.path + (n.deleted ? " [deleted]" : "")}
+                  onClick={() => {
+                    if (isDir) {
+                      if (r.hasChildren) onToggle(n.id);
+                    } else {
+                      onOpenFile(n);
+                    }
+                  }}
+                >
+                  <span
+                    className={
+                      "tree-chev" + (r.open ? " open" : "") + (r.hasChildren ? "" : " invisible")
+                    }
+                    onClick={(e) => {
+                      if (!r.hasChildren) return;
+                      e.stopPropagation();
+                      onToggle(n.id);
+                    }}
+                  >
+                    ▸
+                  </span>
+                  {isDir ? <FolderIcon /> : <FileIcon />}
+                  <span className="tree-name">{n.name}</span>
+                  {n.deleted && <span className="tag-del">deleted</span>}
+                  {!isDir && <span className="tree-size">{fmtSize(n.size)}</span>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BrowseDialog({
+  initialPath,
+  onClose,
+  onPick,
+}: {
+  initialPath: string;
+  onClose: () => void;
+  onPick: (p: string) => void;
+}) {
+  const [data, setData] = useState<BrowseResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [pathInput, setPathInput] = useState(initialPath);
+  const [filter, setFilter] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
+  const [picked, setPicked] = useState<BrowseEntry | null>(null);
+  const req = useRef(0);
+
+  const load = useCallback(async (p: string) => {
+    const id = ++req.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(p)}`);
+      if (id !== req.current) return;
+      setData(r);
+      setPathInput(r.path);
+      setPicked(null);
+      setFilter("");
+    } catch (e) {
+      if (id === req.current) setError(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      if (id === req.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(initialPath);
+  }, [initialPath, load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const entries = useMemo(() => {
+    if (!data) return [];
+    const q = filter.trim().toLowerCase();
+    return data.entries.filter((e) => {
+      if (e.hidden && !showHidden) return false;
+      if (q && !e.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [data, filter, showHidden]);
+
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal browse-modal" role="dialog" aria-modal="true" aria-label="Pilih file evidence">
+        <div className="modal-head">
+          <h3>Pilih file atau folder evidence</h3>
+          <div className="spacer" />
+          <button className="btn small" onClick={onClose}>
+            tutup
+          </button>
+        </div>
+        <div className="browse-pathrow">
+          <button
+            className="btn small"
+            disabled={!data?.parent}
+            onClick={() => data?.parent && void load(data.parent)}
+            title="Naik satu folder"
+          >
+            ↑
+          </button>
+          <input
+            className="input"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void load(pathInput);
+            }}
+            placeholder="/path/ke/folder-atau-image"
+            spellCheck={false}
+          />
+          <button className="btn" onClick={() => void load(pathInput)} disabled={loading}>
+            Buka
+          </button>
+        </div>
+        {error && <div className="browse-err">{error}</div>}
+        <div className="browse-body">
+          <div className="browse-side">
+            <div className="browse-side-title">LOKASI CEPAT</div>
+            {(data?.shortcuts ?? []).map((sc) => (
+              <button
+                key={sc.path}
+                className="browse-sc"
+                title={sc.path}
+                onClick={() => void load(sc.path)}
+              >
+                {sc.name}
+              </button>
+            ))}
+          </div>
+          <div className="browse-main">
+            <div className="browse-tools">
+              <input
+                className="input"
+                placeholder="filter nama di folder ini…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                autoFocus
+              />
+              <label className="chk">
+                <input
+                  type="checkbox"
+                  checked={showHidden}
+                  onChange={(e) => setShowHidden(e.target.checked)}
+                />
+                hidden
+              </label>
+            </div>
+            <div className="browse-list">
+              {loading && <div className="muted pad">Membaca folder…</div>}
+              {!loading &&
+                entries.map((e) => (
+                  <div
+                    key={e.path}
+                    className={
+                      "browse-row" +
+                      (e.is_dir ? " dir" : "") +
+                      (picked?.path === e.path ? " selected" : "") +
+                      (e.hidden ? " hidden-row" : "")
+                    }
+                    title={e.path}
+                    onClick={() => {
+                      if (e.is_dir) void load(e.path);
+                      else setPicked(e);
+                    }}
+                    onDoubleClick={() => {
+                      if (!e.is_dir) onPick(e.path);
+                    }}
+                  >
+                    {e.is_dir ? <FolderIcon /> : <FileIcon />}
+                    <span className="bname">
+                      {e.name}
+                      {e.symlink && <span className="bmuted"> · link</span>}
+                    </span>
+                    {e.is_image && <span className="btag">image</span>}
+                    {!e.is_dir && <span className="bsize">{fmtSize(e.size)}</span>}
+                  </div>
+                ))}
+              {!loading && entries.length === 0 && (
+                <div className="muted pad">
+                  {data && data.entries.length > 0 ? "(tidak ada yang cocok dengan filter)" : "(folder kosong)"}
+                </div>
+              )}
+              {data?.truncated && (
+                <div className="muted pad small">Terlalu banyak entri; daftar dipotong 5000 item.</div>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="browse-foot">
+          <div className="browse-chosen" title={picked?.path ?? data?.path ?? ""}>
+            {picked ? picked.path : data ? `Folder: ${data.path}` : ""}
+          </div>
+          <button
+            className="btn"
+            disabled={!data}
+            onClick={() => data && onPick(data.path)}
+            title="Pakai folder yang sedang dibuka"
+          >
+            Pilih folder ini
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!picked}
+            onClick={() => picked && onPick(picked.path)}
+            title="Pakai file yang dipilih (atau klik ganda file)"
+          >
+            Pilih file
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

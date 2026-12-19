@@ -96,6 +96,31 @@ export type CaseState = {
   sources: Source[];
 };
 
+export type TreeResult = { nodes: Node[] };
+
+export type BrowseEntry = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  is_image: boolean;
+  hidden: boolean;
+  size: number;
+  symlink: boolean;
+};
+
+export type BrowseShortcut = {
+  name: string;
+  path: string;
+};
+
+export type BrowseResult = {
+  path: string;
+  parent: string | null;
+  shortcuts: BrowseShortcut[];
+  entries: BrowseEntry[];
+  truncated: boolean;
+};
+
 export type Content = {
   node: Node;
   tags: Tag[];

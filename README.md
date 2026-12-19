@@ -78,11 +78,14 @@ adalah batas atas; di disk riil yang membatasi adalah bandwidth disk.
 - **Report case**: Markdown, HTML mandiri (CSS inline, ter-escape), atau
   JSON — ringkasan source/volume/statistik, status LUKS, tag, rentang
   timeline, dan hasil triage
-- **Web UI** (`forlite-server`): sidebar source, browse direktori lazy,
-  preview text/hex, cari nama/isi (FTS5), panel Timeline, Tags, Triage, dan
-  Report, tambah/hapus tag di panel preview, raw grep, form unlock LUKS +
-  passphrase saat add, tombol unduh report, SSE untuk refresh otomatis, SPA
-  tertanam di binary server
+- **Web UI** (`forlite-server`): sidebar ala VS Code dengan panel Tambah
+  Data Source di atas daftar source + dialog Browse path (file/folder,
+  filter, hidden, lokasi cepat), tree isi volume yang langsung terbuka semua
+  (collapse/expand, virtualisasi baris, auto-reveal dari search/timeline),
+  preview text/hex, cari nama/isi (FTS5), panel Timeline yang rapi, Tags,
+  Triage, dan Report, tambah/hapus tag di panel preview, raw grep, form
+  unlock LUKS + passphrase saat add, tombol unduh report, SSE untuk refresh
+  otomatis, SPA tertanam di binary server
 
 ### Catatan reader native
 
@@ -162,7 +165,9 @@ cargo build --release
   halaman placeholder.
 - Endpoint: `/api/state` (termasuk metadata/status LUKS + `key_in_memory`),
   `/api/sources` (POST, opsional `passphrase`), `/api/unlock` (POST
-  `{volume_id, passphrase}`), `/api/dir`, `/api/content`, `/api/search`,
+  `{volume_id, passphrase}`), `/api/dir`, `/api/tree` (semua node satu
+  volume untuk tree UI), `/api/browse` (dialog path filesystem lokal),
+  `/api/content`, `/api/search`,
   `/api/search-content`, `/api/timeline`, `/api/tags` (GET/POST),
   `/api/tags/{id}` (DELETE), `/api/grep` (POST), `/api/triage` (POST
   `{source_id?, quick?}`), `/api/report` (GET `?format=md|html|json&quick=&source_id=`),
