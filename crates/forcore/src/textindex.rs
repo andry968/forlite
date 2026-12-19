@@ -11,10 +11,9 @@ use anyhow::Result;
 
 use crate::db::{Db, NodeRec, SourceRec, VolumeRec, KIND_FILE};
 use crate::ext4::Ext4;
-use crate::image::Image;
 use crate::ops;
 use crate::squashfs::SquashFs;
-use crate::view::view_for_volume;
+use crate::view::View;
 
 #[derive(Debug, Default, Clone)]
 pub struct FtsStats {
@@ -50,14 +49,21 @@ fn to_text(b: &[u8]) -> String {
     // Buang byte kontrol yang tidak perlu supaya FTS tidak tercemar.
     let s = String::from_utf8_lossy(b);
     s.chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' || !c.is_control() { c } else { ' ' })
+        .map(|c| {
+            if c == '\n' || c == '\r' || c == '\t' || !c.is_control() {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect()
 }
 
 /// Indeks isi teks seluruh file di satu volume ke `node_fts`.
+/// `view` harus view volume yang sudah siap baca (plain atau terdekripsi LUKS).
 pub fn index_volume_text(
     db: &mut Db,
-    img: &Image,
+    view: &View<'_>,
     src: &SourceRec,
     vol: &VolumeRec,
 ) -> Result<FtsStats> {
@@ -74,18 +80,11 @@ pub fn index_volume_text(
         return Ok(stats);
     }
 
-    let view = view_for_volume(
-        img,
-        vol.offset as u64,
-        vol.length as u64,
-        vol.segments(),
-    );
-
     // Ambil konten per filesystem. Untuk ext/squashfs/cpio buka reader sekali.
     let mut contents: HashMap<i64, Vec<u8>> = HashMap::new();
     match vol.fs_type.as_str() {
         "ext" => {
-            let fs = Ext4::open(view)?;
+            let fs = Ext4::open(view.clone())?;
             for n in &candidates {
                 if let Ok(data) = fs.read_file_by_ino(n.inode as u32, MAX_READ) {
                     contents.insert(n.id, data);
@@ -105,7 +104,7 @@ pub fn index_volume_text(
         }
         "cpio" => {
             let offs: HashSet<i64> = candidates.iter().map(|n| n.inode).collect();
-            let got = crate::cpio::read_many(&view, &offs, MAX_READ)?;
+            let got = crate::cpio::read_many(view, &offs, MAX_READ)?;
             for n in &candidates {
                 if let Some(data) = got.get(&n.inode) {
                     contents.insert(n.id, data.clone());
@@ -113,9 +112,14 @@ pub fn index_volume_text(
             }
         }
         _ => {
-            for n in &candidates {
-                if let Ok(data) = ops::icat_head(src.work(), vol.offset as u64 / 512, n.inode, MAX_READ) {
-                    contents.insert(n.id, data);
+            // NTFS/FAT lewat TSK hanya untuk volume non-LUKS (butuh raw/offset).
+            if vol.luks_meta().is_none() {
+                for n in &candidates {
+                    if let Ok(data) =
+                        ops::icat_head(src.work(), vol.offset as u64 / 512, n.inode, MAX_READ)
+                    {
+                        contents.insert(n.id, data);
+                    }
                 }
             }
         }

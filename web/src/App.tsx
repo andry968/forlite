@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, token, type CaseState, type Content, type GrepResult, type Node, type Source, type Tag, type TimelineEvent } from "./api";
+import {
+  api,
+  apiText,
+  token,
+  type CaseState,
+  type Content,
+  type DeletedFinding,
+  type FlagFinding,
+  type GrepResult,
+  type NameFinding,
+  type Node,
+  type Source,
+  type Tag,
+  type TimelineEvent,
+  type TriageReport,
+} from "./api";
 
 const KIND_DIR = 2;
 
@@ -84,9 +99,24 @@ export default function App() {
   const [contentSearch, setContentSearch] = useState(false);
   const [searchRes, setSearchRes] = useState<Node[] | null>(null);
 
-  const [panel, setPanel] = useState<"browse" | "timeline" | "tags">("browse");
+  const [panel, setPanel] = useState<"browse" | "timeline" | "tags" | "triage" | "report">("browse");
   const [timeline, setTimeline] = useState<TimelineEvent[] | null>(null);
   const [tagsList, setTagsList] = useState<Tag[] | null>(null);
+
+  const [triageRes, setTriageRes] = useState<TriageReport | null>(null);
+  const [triageBusy, setTriageBusy] = useState(false);
+  const [triageQuick, setTriageQuick] = useState(false);
+  const [triageAll, setTriageAll] = useState(true);
+
+  const [reportFormat, setReportFormat] = useState<"md" | "html" | "json">("html");
+  const [reportQuick, setReportQuick] = useState(false);
+  const [reportAll, setReportAll] = useState(true);
+  const [reportPreview, setReportPreview] = useState<string | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+
+  const [unlockPass, setUnlockPass] = useState("");
+  const [unlocking, setUnlocking] = useState(false);
+  const [addPass, setAddPass] = useState("");
 
   const [grepMode, setGrepMode] = useState(false);
   const [grepPattern, setGrepPattern] = useState("");
@@ -159,7 +189,9 @@ export default function App() {
     return () => {
       cancel = true;
     };
-  }, [volume?.id, path]);
+    // volume?.fs_type / stats.total berubah setelah unlock LUKS (id tetap),
+    // jadi ikut jadi dependency agar daftar direktori di-refresh.
+  }, [volume?.id, path, volume?.fs_type, volume?.stats.total]);
 
   // pencarian nama (debounce)
   useEffect(() => {
@@ -301,18 +333,87 @@ export default function App() {
     if (!p) return;
     setAdding(true);
     try {
+      const body: Record<string, unknown> = { path: p };
+      if (addPass) body.passphrase = addPass;
       const r = await api<{ source_id: number }>("/api/sources", {
         method: "POST",
-        body: JSON.stringify({ path: p }),
+        body: JSON.stringify(body),
       });
       setAddPath("");
+      setAddPass("");
       await refresh(r.source_id);
     } catch (e) {
       setErr(String(e));
     } finally {
       setAdding(false);
     }
-  }, [addPath, refresh]);
+  }, [addPath, addPass, refresh]);
+
+  const unlockVolume = useCallback(
+    async (volumeId: number) => {
+      if (!unlockPass) {
+        setErr("Passphrase LUKS kosong");
+        return;
+      }
+      setUnlocking(true);
+      try {
+        await api("/api/unlock", {
+          method: "POST",
+          body: JSON.stringify({ volume_id: volumeId, passphrase: unlockPass }),
+        });
+        setUnlockPass("");
+        await refresh();
+      } catch (e) {
+        setErr(String(e));
+      } finally {
+        setUnlocking(false);
+      }
+    },
+    [unlockPass, refresh]
+  );
+
+  const runTriage = useCallback(async () => {
+    setTriageBusy(true);
+    try {
+      const body: Record<string, unknown> = { quick: triageQuick };
+      if (!triageAll && sourceId) body.source_id = sourceId;
+      const r = await api<TriageReport>("/api/triage", { method: "POST", body: JSON.stringify(body) });
+      setTriageRes(r);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setTriageBusy(false);
+    }
+  }, [triageQuick, triageAll, sourceId]);
+
+  const runReport = useCallback(async () => {
+    setReportBusy(true);
+    try {
+      const params = new URLSearchParams({ format: reportFormat, quick: String(reportQuick) });
+      if (!reportAll && sourceId) params.set("source_id", String(sourceId));
+      const r = await apiText(`/api/report?${params.toString()}`);
+      setReportPreview(r.text);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setReportBusy(false);
+    }
+  }, [reportFormat, reportQuick, reportAll, sourceId]);
+
+  const downloadReport = useCallback(() => {
+    if (reportPreview === null) return;
+    const mime =
+      reportFormat === "html" ? "text/html" : reportFormat === "json" ? "application/json" : "text/markdown";
+    const blob = new Blob([reportPreview], { type: `${mime};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `laporan.forlite.${reportFormat === "md" ? "md" : reportFormat}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [reportPreview, reportFormat]);
 
   const crumbs = useMemo(() => {
     if (path === "/") return [{ label: "/", path: "/" }];
@@ -326,7 +427,33 @@ export default function App() {
     return out;
   }, [path]);
 
-  const centerMode: "grep" | "search" | "browse" | "timeline" | "tags" = grepMode
+  const openFinding = useCallback(
+    (source_id: number, volume_id: number, path: string, node_id: number | undefined, deleted: boolean) => {
+      const name = path.split("/").pop() || path;
+      openEntry(
+        {
+          id: node_id ?? 0,
+          inode: 0,
+          name,
+          path,
+          kind: 1,
+          size: 0,
+          mode: 0,
+          uid: 0,
+          gid: 0,
+          mtime: 0,
+          deleted,
+          volume_id,
+          source_id,
+        },
+        volume_id,
+        source_id
+      );
+    },
+    [openEntry]
+  );
+
+  const centerMode: "grep" | "search" | "browse" | "timeline" | "tags" | "triage" | "report" = grepMode
     ? "grep"
     : query.trim()
       ? "search"
@@ -365,6 +492,28 @@ export default function App() {
           Tags
         </button>
         <button
+          className={"btn " + (!grepMode && panel === "triage" ? "btn-active" : "")}
+          onClick={() => {
+            setGrepMode(false);
+            setQuery("");
+            setPanel(panel === "triage" ? "browse" : "triage");
+          }}
+          title="Triage CTF: flag, nama mencurigakan, file terhapus"
+        >
+          Triage
+        </button>
+        <button
+          className={"btn " + (!grepMode && panel === "report" ? "btn-active" : "")}
+          onClick={() => {
+            setGrepMode(false);
+            setQuery("");
+            setPanel(panel === "report" ? "browse" : "report");
+          }}
+          title="Buat laporan case (Markdown/HTML/JSON)"
+        >
+          Report
+        </button>
+        <button
           className={"btn " + (grepMode ? "btn-active" : "")}
           onClick={() => setGrepMode((v) => !v)}
           title="Cari byte mentah di seluruh image"
@@ -394,6 +543,7 @@ export default function App() {
                     {s.state === "ready" && v
                       ? `${v.fs_type}${v.label ? " · " + v.label : ""} · ${v.stats.total.toLocaleString()} entry`
                       : s.state}
+                    {v?.luks_locked ? " · terkunci" : ""}
                     {v && v.stats.deleted > 0 ? ` · ${v.stats.deleted} deleted` : ""}
                   </div>
                 </button>
@@ -416,13 +566,24 @@ export default function App() {
               }}
               disabled={adding}
             />
+            <input
+              className="input"
+              type="password"
+              placeholder="passphrase LUKS (opsional)"
+              value={addPass}
+              onChange={(e) => setAddPass(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void addSource();
+              }}
+              disabled={adding}
+            />
             <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
               {adding ? "Mengindeks…" : "Tambah & index"}
             </button>
           </div>
 
           <div className="side-foot">
-            <div className="muted small">forlite M2 · lokal 127.0.0.1</div>
+            <div className="muted small">forlite M3 · lokal 127.0.0.1</div>
           </div>
         </aside>
 
@@ -492,6 +653,38 @@ export default function App() {
             </div>
           )}
 
+          {volume?.luks && (volume.luks_locked || !volume.key_in_memory) && (
+            <div className="unlock-box">
+              <div>
+                <b>
+                  LUKS{volume.luks.version} · {volume.luks.cipher}-{volume.luks.mode}
+                </b>
+                {volume.luks_locked
+                  ? " — volume terkunci. Masukkan passphrase untuk membuka & mengindeks isinya."
+                  : " — volume sudah terbuka di DB, tapi kuncinya tidak ada di memori server. Masukkan passphrase untuk membaca."}
+              </div>
+              <div className="unlock-row">
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="passphrase LUKS"
+                  value={unlockPass}
+                  onChange={(e) => setUnlockPass(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void unlockVolume(volume.id);
+                  }}
+                />
+                <button
+                  className="btn btn-primary"
+                  onClick={() => void unlockVolume(volume.id)}
+                  disabled={unlocking || !unlockPass}
+                >
+                  {unlocking ? "Membuka…" : volume.luks_locked ? "Buka & index" : "Muat kunci"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {centerMode === "grep" ? (
             <GrepView res={grepRes} busy={grepBusy} onClose={() => setGrepMode(false)} />
           ) : centerMode === "timeline" ? (
@@ -543,6 +736,30 @@ export default function App() {
                   t.source_id
                 )
               }
+            />
+          ) : centerMode === "triage" ? (
+            <TriageView
+              res={triageRes}
+              busy={triageBusy}
+              quick={triageQuick}
+              setQuick={setTriageQuick}
+              all={triageAll}
+              setAll={setTriageAll}
+              onRun={() => void runTriage()}
+              onOpenFinding={openFinding}
+            />
+          ) : centerMode === "report" ? (
+            <ReportView
+              format={reportFormat}
+              setFormat={setReportFormat}
+              quick={reportQuick}
+              setQuick={setReportQuick}
+              all={reportAll}
+              setAll={setReportAll}
+              preview={reportPreview}
+              busy={reportBusy}
+              onRun={() => void runReport()}
+              onDownload={downloadReport}
             />
           ) : centerMode === "search" ? (
             <SearchView results={searchRes} onOpen={(n) => openEntry(n, n.volume_id ?? volume?.id ?? 0, n.source_id)} />
@@ -783,6 +1000,192 @@ function GrepView({ res, busy, onClose }: { res: GrepResult | null; busy: boolea
       <button className="btn small" onClick={onClose}>
         tutup hasil
       </button>
+    </div>
+  );
+}
+
+function flagLocationText(f: FlagFinding): string {
+  return f.locations
+    .map((l) => {
+      const bits: string[] = [l.kind];
+      if (l.path) bits.push(`src${f.source_id}:${l.path}${l.deleted ? " [deleted]" : ""}`);
+      if (l.offset !== undefined) bits.push(`offset=0x${l.offset.toString(16)}`);
+      if (l.in_file_offset !== undefined) bits.push(`file_offset=0x${l.in_file_offset.toString(16)}`);
+      return bits.join(" ");
+    })
+    .join("; ");
+}
+
+function TriageView({
+  res,
+  busy,
+  quick,
+  setQuick,
+  all,
+  setAll,
+  onRun,
+  onOpenFinding,
+}: {
+  res: TriageReport | null;
+  busy: boolean;
+  quick: boolean;
+  setQuick: (v: boolean) => void;
+  all: boolean;
+  setAll: (v: boolean) => void;
+  onRun: () => void;
+  onOpenFinding: (
+    source_id: number,
+    volume_id: number,
+    path: string,
+    node_id: number | undefined,
+    deleted: boolean
+  ) => void;
+}) {
+  const openFlag = (f: FlagFinding) => {
+    const loc = f.locations.find((l) => l.path) ?? (f.path ? undefined : undefined);
+    const path = f.path ?? loc?.path;
+    const node_id = f.node_id ?? loc?.node_id;
+    if (path) onOpenFinding(f.source_id, f.volume_id, path, node_id, f.deleted);
+  };
+  const openName = (n: NameFinding) => onOpenFinding(n.source_id, n.volume_id, n.path, n.node_id, n.deleted);
+  const openDeleted = (d: DeletedFinding) => onOpenFinding(d.source_id, d.volume_id, d.path, d.node_id, true);
+  return (
+    <div className="triage-wrap">
+      <div className="triage-toolbar">
+        <label className="chk" title="Scan byte logical volume (termasuk slack/LUKS/VDI/VMDK/LVM)">
+          <input type="checkbox" checked={!quick} onChange={(e) => setQuick(!e.target.checked)} />
+          scan byte volume
+        </label>
+        <label className="chk" title="Cari di semua source">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+          semua source
+        </label>
+        <div className="spacer" />
+        <button className="btn btn-primary" onClick={onRun} disabled={busy}>
+          {busy ? "Triage…" : "Jalankan triage"}
+        </button>
+      </div>
+      {!res ? (
+        <div className="muted pad">Klik “Jalankan triage” untuk mencari flag, nama mencurigakan, dan file terhapus.</div>
+      ) : (
+        <div className="triage-body">
+          <div className="triage-stats muted small">
+            {res.stats.volumes_scanned} volume dipindai · {res.stats.volumes_skipped} dilewati · {res.stats.files_scanned} file (
+            {fmtSize(res.stats.bytes_file_scanned)}) · {fmtSize(res.stats.bytes_raw_scanned)} byte volume · {res.stats.elapsed_ms} ms
+            {res.quick ? " · quick" : ""}
+          </div>
+          {res.notes.length > 0 && (
+            <div className="triage-notes">
+              {res.notes.map((n, i) => (
+                <div key={i} className="note">
+                  {n}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="triage-sec">
+            <h3>Flag ({res.flags.length})</h3>
+            {res.flags.length === 0 && <div className="muted small pad">(tidak ada flag ditemukan)</div>}
+            {res.flags.map((f, i) => (
+              <div
+                key={`${f.value}-${i}`}
+                className={"triage-row" + (f.path ? " clickable" : "")}
+                onClick={() => openFlag(f)}
+                title={f.path ? "klik untuk membuka file" : ""}
+              >
+                <code className="flag-val">{f.value}</code>
+                <span className="muted small">{flagLocationText(f)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="triage-sec">
+            <h3>Temuan lain ({res.suspicious.length})</h3>
+            {res.suspicious.length === 0 && <div className="muted small pad">(tidak ada nama mencurigakan)</div>}
+            {res.suspicious.map((n, i) => (
+              <div key={`${n.node_id}-${i}`} className="triage-row clickable" onClick={() => openName(n)} title="klik untuk membuka file">
+                <span className="reason-chip">{n.reason}</span>
+                <span className="mono small">
+                  src{n.source_id}:{n.path}
+                </span>
+                {n.deleted && <span className="tag-del">deleted</span>}
+                <span className="muted small">{fmtSize(n.size)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="triage-sec">
+            <h3>File terhapus ({res.deleted.length})</h3>
+            {res.deleted.length === 0 && <div className="muted small pad">(tidak ada file terhapus)</div>}
+            {res.deleted.map((d, i) => (
+              <div key={`${d.node_id}-${i}`} className="triage-row clickable" onClick={() => openDeleted(d)} title="klik untuk membuka file">
+                <span className="mono small">
+                  src{d.source_id}:{d.path}
+                </span>
+                <span className="muted small">
+                  {fmtSize(d.size)} · {fmtTime(d.mtime)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReportView({
+  format,
+  setFormat,
+  quick,
+  setQuick,
+  all,
+  setAll,
+  preview,
+  busy,
+  onRun,
+  onDownload,
+}: {
+  format: "md" | "html" | "json";
+  setFormat: (v: "md" | "html" | "json") => void;
+  quick: boolean;
+  setQuick: (v: boolean) => void;
+  all: boolean;
+  setAll: (v: boolean) => void;
+  preview: string | null;
+  busy: boolean;
+  onRun: () => void;
+  onDownload: () => void;
+}) {
+  return (
+    <div className="report-wrap">
+      <div className="triage-toolbar">
+        <select className="input" value={format} onChange={(e) => setFormat(e.target.value as "md" | "html" | "json")}>
+          <option value="html">HTML</option>
+          <option value="md">Markdown</option>
+          <option value="json">JSON</option>
+        </select>
+        <label className="chk" title="Triage cepat tanpa scan byte volume">
+          <input type="checkbox" checked={quick} onChange={(e) => setQuick(e.target.checked)} />
+          triage cepat
+        </label>
+        <label className="chk" title="Sertakan semua source">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+          semua source
+        </label>
+        <div className="spacer" />
+        <button className="btn btn-primary" onClick={onRun} disabled={busy}>
+          {busy ? "Membuat…" : "Buat laporan"}
+        </button>
+        <button className="btn" onClick={onDownload} disabled={preview === null}>
+          Unduh
+        </button>
+      </div>
+      {preview === null ? (
+        <div className="muted pad">Pilih format lalu klik “Buat laporan”. Laporan memuat ringkasan source/volume, tag, timeline, dan triage.</div>
+      ) : format === "html" ? (
+        <iframe className="report-frame" title="Laporan" sandbox="" srcDoc={preview} />
+      ) : (
+        <pre className="report-pre">{preview}</pre>
+      )}
     </div>
   );
 }

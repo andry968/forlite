@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIR: u8 = 2;
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS volume (
   label     TEXT,
   uuid      TEXT,
   name      TEXT,
-  map_json  TEXT
+  map_json  TEXT,
+  luks_json TEXT
 );
 CREATE INDEX IF NOT EXISTS volume_source ON volume(source_id);
 
@@ -112,11 +113,19 @@ pub struct VolumeRec {
     pub name: Option<String>,
     /// JSON `Vec<Segment>` untuk volume yang tidak linear (LVM).
     pub map_json: Option<String>,
+    /// JSON `LuksMeta` (metadata header LUKS non-rahasia) kalau volume ini
+    /// adalah container LUKS, baik masih terkunci maupun sudah di-unlock.
+    pub luks_json: Option<String>,
 }
 
 impl VolumeRec {
     pub fn segments(&self) -> Option<Vec<crate::view::Segment>> {
         let j = self.map_json.as_deref()?;
+        serde_json::from_str(j).ok()
+    }
+
+    pub fn luks_meta(&self) -> Option<crate::luks::LuksMeta> {
+        let j = self.luks_json.as_deref()?;
         serde_json::from_str(j).ok()
     }
 }
@@ -209,9 +218,12 @@ impl Db {
         // Migrasi ringan dari case M0/M1: tambah kolom yang belum ada.
         ensure_column(&conn, "volume", "name", "TEXT")?;
         ensure_column(&conn, "volume", "map_json", "TEXT")?;
+        ensure_column(&conn, "volume", "luks_json", "TEXT")?;
         let db = Self { conn };
-        db.conn
-            .execute("INSERT OR REPLACE INTO meta(k,v) VALUES('schema_version', ?1)", params![SCHEMA_VERSION.to_string()])?;
+        db.conn.execute(
+            "INSERT OR REPLACE INTO meta(k,v) VALUES('schema_version', ?1)",
+            params![SCHEMA_VERSION.to_string()],
+        )?;
         Ok(db)
     }
 
@@ -252,13 +264,44 @@ impl Db {
         uuid: Option<&str>,
         name: Option<&str>,
         map_json: Option<&str>,
+        luks_json: Option<&str>,
     ) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO volume(source_id, idx, offset, length, fs_type, label, uuid, name, map_json)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![source_id, idx, offset, length, fs_type, label, uuid, name, map_json],
+            "INSERT INTO volume(source_id, idx, offset, length, fs_type, label, uuid, name, map_json, luks_json)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![source_id, idx, offset, length, fs_type, label, uuid, name, map_json, luks_json],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_volume_fs(
+        &self,
+        id: i64,
+        fs_type: &str,
+        label: Option<&str>,
+        uuid: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE volume SET fs_type=?2, label=?3, uuid=?4 WHERE id=?1",
+            params![id, fs_type, label, uuid],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_volume_luks_json(&self, id: i64, luks_json: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE volume SET luks_json=?2 WHERE id=?1",
+            params![id, luks_json],
+        )?;
+        Ok(())
+    }
+
+    /// Hapus semua node volume (dipakai sebelum re-index/unlock LUKS).
+    pub fn clear_volume_nodes(&self, volume_id: i64) -> Result<()> {
+        self.fts_clear_volume(volume_id)?;
+        self.conn
+            .execute("DELETE FROM node WHERE volume_id=?1", params![volume_id])?;
+        Ok(())
     }
 
     pub fn sources(&self) -> Result<Vec<SourceRec>> {
@@ -281,7 +324,7 @@ impl Db {
 
     pub fn volumes(&self, source_id: i64) -> Result<Vec<VolumeRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, source_id, idx, offset, length, fs_type, label, uuid, name, map_json
+            "SELECT id, source_id, idx, offset, length, fs_type, label, uuid, name, map_json, luks_json
              FROM volume WHERE source_id=?1 ORDER BY idx",
         )?;
         let rows = stmt.query_map(params![source_id], |r| {
@@ -296,6 +339,7 @@ impl Db {
                 uuid: r.get(7)?,
                 name: r.get(8)?,
                 map_json: r.get(9)?,
+                luks_json: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -303,7 +347,7 @@ impl Db {
 
     pub fn volume_by_id(&self, volume_id: i64) -> Result<Option<VolumeRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, source_id, idx, offset, length, fs_type, label, uuid, name, map_json
+            "SELECT id, source_id, idx, offset, length, fs_type, label, uuid, name, map_json, luks_json
              FROM volume WHERE id=?1",
         )?;
         let row = stmt
@@ -319,6 +363,7 @@ impl Db {
                     uuid: r.get(7)?,
                     name: r.get(8)?,
                     map_json: r.get(9)?,
+                    luks_json: r.get(10)?,
                 })
             })
             .optional()?;
@@ -358,7 +403,11 @@ impl Db {
              FROM node WHERE volume_id=?1 AND parent_path=?2",
         );
         if let Some(d) = deleted {
-            sql.push_str(if d { " AND deleted=1" } else { " AND deleted=0" });
+            sql.push_str(if d {
+                " AND deleted=1"
+            } else {
+                " AND deleted=0"
+            });
         }
         sql.push_str(" ORDER BY kind DESC, name COLLATE NOCASE LIMIT ?3");
         let mut stmt = self.conn.prepare(&sql)?;
@@ -626,6 +675,22 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Rentang mtime file (kind=1, mtime>0) untuk report.
+    pub fn timeline_range(&self) -> Result<(Option<i64>, Option<i64>, i64)> {
+        let row = self.conn.query_row(
+            "SELECT MIN(mtime), MAX(mtime), COUNT(*) FROM node WHERE kind=1 AND mtime > 0",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, Option<i64>>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        Ok(row)
+    }
+
     // ---------- Tag ----------
 
     pub fn add_tag(&self, node_id: i64, label: &str) -> Result<i64> {
@@ -651,7 +716,9 @@ impl Db {
     }
 
     pub fn remove_tag_by_id(&self, id: i64) -> Result<usize> {
-        let n = self.conn.execute("DELETE FROM tag WHERE id=?1", params![id])?;
+        let n = self
+            .conn
+            .execute("DELETE FROM tag WHERE id=?1", params![id])?;
         Ok(n)
     }
 
@@ -696,11 +763,7 @@ impl Db {
     }
 
     pub fn nodes_by_tag(&self, label: &str, limit: usize) -> Result<Vec<TagView>> {
-        self.tag_select(
-            "WHERE t.label = ?1",
-            Some(limit as i64),
-            &[&label.trim()],
-        )
+        self.tag_select("WHERE t.label = ?1", Some(limit as i64), &[&label.trim()])
     }
 }
 

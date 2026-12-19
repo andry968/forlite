@@ -762,3 +762,126 @@ input {
 .tag-input:focus {
   border-color: var(--accent);
 }
+
+/* ---------- M3: LUKS, triage, report ---------- */
+.add-box .input + .input {
+  margin-top: 6px;
+}
+.unlock-box {
+  flex: none;
+  padding: 9px 12px;
+  background: #2a2214;
+  border-bottom: 1px solid #5a4620;
+  color: #f0d49a;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.unlock-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.unlock-row .input {
+  flex: 1;
+  max-width: 340px;
+  font-family: var(--mono);
+}
+.triage-wrap,
+.report-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.triage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #101826;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.triage-toolbar select.input {
+  width: auto;
+}
+.triage-body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  min-height: 0;
+}
+.triage-stats {
+  margin-bottom: 10px;
+}
+.triage-notes {
+  background: #2a2214;
+  border: 1px solid #5a4620;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  color: #f0d49a;
+  font-size: 12px;
+}
+.triage-notes .note + .note {
+  margin-top: 3px;
+}
+.triage-sec {
+  margin-bottom: 20px;
+}
+.triage-sec h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.triage-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 4px;
+}
+.triage-row.clickable {
+  cursor: pointer;
+}
+.triage-row.clickable:hover {
+  background: var(--bg-2);
+}
+.flag-val {
+  font-family: var(--mono);
+  color: var(--green);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.reason-chip {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #2a2214;
+  border: 1px solid #5a4620;
+  color: #f0d49a;
+}
+.report-frame {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #fff;
+  min-height: 0;
+}
+.report-pre {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  min-height: 0;
+}

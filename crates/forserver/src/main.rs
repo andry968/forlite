@@ -4,6 +4,7 @@
 //! (header `x-forlite-token` atau query `?token=`). Ini mencegah halaman web
 //! lain di browser melakukan DNS-rebinding dan membaca evidence.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::SocketAddr;
@@ -20,8 +21,9 @@ use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
 use forcore::db::{Db, NodeRec};
-use forcore::ops;
+use forcore::luks::CryptCtx;
 use forcore::scan::{scan, ScanOpts};
+use forcore::{ops, report, triage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
@@ -54,6 +56,8 @@ struct App {
     case_path: PathBuf,
     token: Arc<String>,
     events: broadcast::Sender<String>,
+    /// Kunci LUKS per volume, hanya di memori (hilang saat server berhenti).
+    keys: Arc<Mutex<HashMap<i64, Arc<CryptCtx>>>>,
 }
 
 struct ApiErr(anyhow::Error);
@@ -88,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
         case_path: args.case.clone(),
         token: Arc::new(token),
         events,
+        keys: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -101,6 +106,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/tags", get(api_tags).post(api_add_tag))
         .route("/api/tags/{id}", axum::routing::delete(api_del_tag))
         .route("/api/grep", post(api_grep))
+        .route("/api/unlock", post(api_unlock))
+        .route("/api/triage", post(api_triage))
+        .route("/api/report", get(api_report))
         .route("/api/events", get(api_events))
         .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
         .fallback(serve_asset)
@@ -162,13 +170,17 @@ fn node_json(n: &NodeRec) -> Value {
 async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
     let db = st.db.clone();
     let case = st.case_path.clone();
+    let keys = st.keys.clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let d = db.lock().unwrap();
+        let key_ids: Vec<i64> = keys.lock().unwrap().keys().copied().collect();
         let mut sources = Vec::new();
         for s in d.sources()? {
             let mut vols = Vec::new();
             for vol in d.volumes(s.id)? {
                 let stt = d.stats(vol.id)?;
+                let luks = vol.luks_meta();
+                let luks_locked = vol.fs_type == "luks";
                 vols.push(json!({
                     "id": vol.id,
                     "idx": vol.idx,
@@ -177,6 +189,9 @@ async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
                     "fs_type": vol.fs_type,
                     "label": vol.label,
                     "name": vol.name,
+                    "luks": luks,
+                    "luks_locked": luks_locked,
+                    "key_in_memory": key_ids.contains(&vol.id),
                     "stats": {
                         "total": stt.total, "dirs": stt.dirs, "files": stt.files,
                         "deleted": stt.deleted, "bytes": stt.bytes
@@ -206,6 +221,8 @@ async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
 #[derive(Deserialize)]
 struct AddReq {
     path: String,
+    /// Opsional: passphrase LUKS untuk langsung unlock saat add.
+    passphrase: Option<String>,
 }
 
 async fn api_add_source(
@@ -214,19 +231,30 @@ async fn api_add_source(
 ) -> Result<Json<Value>, ApiErr> {
     let db = st.db.clone();
     let case = st.case_path.clone();
+    let keys = st.keys.clone();
     let path = req.path.clone();
-    let _ = st.events.send(
-        json!({"type": "source", "state": "starting", "path": path}).to_string(),
-    );
+    let _ = st
+        .events
+        .send(json!({"type": "source", "state": "starting", "path": path}).to_string());
     let events = st.events.clone();
     let path_for_err = req.path.clone();
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let mut d = db.lock().unwrap();
-        let s = ops::add_source(&mut d, Path::new(&req.path), &case)?;
+        let opts = ops::AddOpts {
+            passphrase: req.passphrase.filter(|p| !p.is_empty()),
+        };
+        let s = ops::add_source_opts(&mut d, Path::new(&req.path), &case, &opts)?;
+        if !s.unlocked.is_empty() {
+            let mut k = keys.lock().unwrap();
+            for (vid, ctx) in &s.unlocked {
+                k.insert(*vid, ctx.clone());
+            }
+        }
         Ok(json!({
             "source_id": s.source_id,
             "entries": s.entries,
             "logs": s.logs,
+            "unlocked": s.unlocked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
         }))
     })
     .await;
@@ -270,18 +298,19 @@ async fn serve_asset(uri: Uri) -> Response {
             "no-cache"
         };
         return (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, cache),
-            ],
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
             bytes,
         )
             .into_response();
     }
     if !path.contains('.') {
-        if let Some(&(_, bytes, mime)) = assets::ASSETS.iter().find(|(n, _, _)| *n == "index.html") {
+        if let Some(&(_, bytes, mime)) = assets::ASSETS.iter().find(|(n, _, _)| *n == "index.html")
+        {
             return (
-                [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")],
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
                 bytes,
             )
                 .into_response();
@@ -303,19 +332,11 @@ fn root_path() -> String {
     "/".to_string()
 }
 
-async fn api_dir(
-    State(st): State<App>,
-    Query(q): Query<DirQuery>,
-) -> Result<Json<Value>, ApiErr> {
+async fn api_dir(State(st): State<App>, Query(q): Query<DirQuery>) -> Result<Json<Value>, ApiErr> {
     let db = st.db.clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let d = db.lock().unwrap();
-        let nodes = d.list_dir(
-            q.volume_id,
-            &q.path,
-            q.limit.unwrap_or(500),
-            q.deleted,
-        )?;
+        let nodes = d.list_dir(q.volume_id, &q.path, q.limit.unwrap_or(500), q.deleted)?;
         Ok(json!({ "path": q.path, "nodes": nodes.iter().map(node_json).collect::<Vec<_>>() }))
     })
     .await
@@ -350,6 +371,7 @@ async fn api_content(
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
     let db = st.db.clone();
+    let keys = st.keys.clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let (node, src_rec, vol_rec, tags) = {
             let d = db.lock().unwrap();
@@ -362,16 +384,13 @@ async fn api_content(
             let src = d
                 .source_by_id(vol.source_id)?
                 .ok_or_else(|| anyhow::anyhow!("source tidak ditemukan"))?;
-            let tags: Vec<Value> = d
-                .tags_for_node(node.id)?
-                .iter()
-                .map(tag_json)
-                .collect();
+            let tags: Vec<Value> = d.tags_for_node(node.id)?.iter().map(tag_json).collect();
             (node, src, vol, tags)
         };
 
+        let key = keys.lock().unwrap().get(&q.volume_id).cloned();
         let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
-        let bytes = ops::read_node_head(&src_rec, &vol_rec, &node, limit)?;
+        let bytes = ops::read_node_head_key(&src_rec, &vol_rec, &node, limit, key.as_ref())?;
         let total = node.size.max(0) as usize;
         let truncated = total > bytes.len();
         let textual = looks_text(&bytes);
@@ -710,4 +729,122 @@ async fn api_grep(State(st): State<App>, Json(req): Json<GrepReq>) -> Result<Jso
     .await
     .map_err(|e| ApiErr(e.into()))??;
     Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct UnlockReq {
+    volume_id: i64,
+    passphrase: String,
+}
+
+async fn api_unlock(
+    State(st): State<App>,
+    Json(req): Json<UnlockReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.passphrase.is_empty() {
+        return Err(ApiErr(anyhow::anyhow!("passphrase kosong")));
+    }
+    let db = st.db.clone();
+    let keys = st.keys.clone();
+    let events = st.events.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let mut d = db.lock().unwrap();
+        let u = ops::unlock_volume(&mut d, req.volume_id, &req.passphrase)?;
+        keys.lock().unwrap().insert(u.volume_id, u.ctx.clone());
+        Ok(json!({
+            "volume_id": u.volume_id,
+            "fs_type": u.fs_type,
+            "label": u.label,
+            "entries": u.entries,
+            "logs": u.logs,
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    let _ = events
+        .send(json!({"type": "unlock", "volume_id": req.volume_id, "state": "ready"}).to_string());
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct TriageReq {
+    source_id: Option<i64>,
+    #[serde(default)]
+    quick: bool,
+}
+
+async fn api_triage(
+    State(st): State<App>,
+    Json(req): Json<TriageReq>,
+) -> Result<Json<Value>, ApiErr> {
+    let db = st.db.clone();
+    let keys = st.keys.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let key_map = keys.lock().unwrap().clone();
+        let d = db.lock().unwrap();
+        let opts = triage::TriageOpts {
+            source_id: req.source_id,
+            quick: req.quick,
+            passphrase: None,
+            keys: key_map,
+        };
+        let rep = triage::run(&d, &opts)?;
+        Ok(serde_json::to_value(&rep)?)
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    format: Option<String>,
+    quick: Option<bool>,
+    source_id: Option<i64>,
+}
+
+async fn api_report(
+    State(st): State<App>,
+    Query(q): Query<ReportQuery>,
+) -> Result<Response, ApiErr> {
+    let db = st.db.clone();
+    let keys = st.keys.clone();
+    let case = st.case_path.clone();
+    let format = q.format.unwrap_or_else(|| "md".into()).to_ascii_lowercase();
+    let body = tokio::task::spawn_blocking(move || -> anyhow::Result<(String, String)> {
+        let key_map = keys.lock().unwrap().clone();
+        let d = db.lock().unwrap();
+        let tr = triage::run(
+            &d,
+            &triage::TriageOpts {
+                source_id: q.source_id,
+                quick: q.quick.unwrap_or(false),
+                passphrase: None,
+                keys: key_map,
+            },
+        )?;
+        let rep = report::build(&d, tr, &case)?;
+        match format.as_str() {
+            "md" | "markdown" => Ok((
+                report::render_markdown(&rep),
+                "text/markdown; charset=utf-8".into(),
+            )),
+            "html" | "htm" => Ok((report::render_html(&rep), "text/html; charset=utf-8".into())),
+            "json" => Ok((
+                report::render_json(&rep)?,
+                "application/json; charset=utf-8".into(),
+            )),
+            other => anyhow::bail!("format `{other}` tidak dikenal (pakai md|html|json)"),
+        }
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, body.1),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body.0,
+    )
+        .into_response())
 }

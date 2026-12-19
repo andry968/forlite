@@ -1,17 +1,33 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use forcore::db::{Db, NodeRec, SourceRec, VolumeRec, KIND_DIR, KIND_LINK};
+use forcore::luks::CryptCtx;
 use forcore::scan::{scan, ScanOpts};
-use forcore::{fsprobe, ops};
+use forcore::{fsprobe, ops, report, triage};
 
 #[derive(Parser)]
-#[command(name = "forlite", version, about = "Autopsy-replacement ringan: buka evidence, langsung lihat isinya.")]
+#[command(
+    name = "forlite",
+    version,
+    about = "Autopsy-replacement ringan: buka evidence, langsung lihat isinya."
+)]
 struct Cli {
     /// Path file case (.db). Default: ~/.local/share/forlite/case.db
     #[arg(long, global = true, env = "FORLITE_CASE")]
     case: Option<PathBuf>,
+
+    /// Passphrase LUKS (hanya di memori; tidak pernah ditulis ke DB/log).
+    #[arg(
+        long,
+        global = true,
+        env = "FORLITE_PASSPHRASE",
+        hide_env_values = true
+    )]
+    passphrase: Option<String>,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -109,6 +125,39 @@ enum Cmd {
     },
     /// Daftar tag (opsional filter label).
     Tags { label: Option<String> },
+    /// Buka volume LUKS dengan passphrase lalu index ulang isinya.
+    Unlock {
+        /// ID volume LUKS (default: semua volume LUKS terkunci, opsional filter source).
+        #[arg(long)]
+        volume: Option<i64>,
+        #[arg(long)]
+        source: Option<i64>,
+    },
+    /// Triage CTF: cari flag di isi file, nama, file terhapus, dan byte volume.
+    Triage {
+        #[arg(long)]
+        source: Option<i64>,
+        /// Lewati scan byte logical volume (hanya file/nama).
+        #[arg(long)]
+        quick: bool,
+        /// Keluarkan JSON mentah.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Buat laporan case (Markdown/HTML/JSON) berisi ringkasan + triage.
+    Report {
+        /// Format: md (default), html, atau json.
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// Tulis ke file (default: stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        source: Option<i64>,
+        /// Triage cepat (tanpa scan byte volume).
+        #[arg(long)]
+        quick: bool,
+    },
     /// Ringkasan case: source, volume, jumlah entry.
     Info,
 }
@@ -118,8 +167,11 @@ fn main() -> Result<()> {
     let case = cli.case.unwrap_or_else(default_case);
     let mut db = Db::open(&case)?;
 
+    let passphrase = cli.passphrase;
     match cli.cmd {
-        Cmd::Add { image, no_index } => cmd_add(&mut db, &image, no_index, &case),
+        Cmd::Add { image, no_index } => {
+            cmd_add(&mut db, &image, no_index, &case, passphrase.as_deref())
+        }
         Cmd::Ls {
             source,
             path,
@@ -130,7 +182,10 @@ fn main() -> Result<()> {
             path,
             source,
             limit,
-        } => cmd_cat(&db, source, &path, limit),
+        } => {
+            let keys = ops::collect_keys(&db, passphrase.as_deref());
+            cmd_cat(&db, source, &path, limit, &keys)
+        }
         Cmd::Find {
             needle,
             source,
@@ -157,7 +212,15 @@ fn main() -> Result<()> {
             dirs,
             deleted,
             limit,
-        } => cmd_timeline(&db, source, from.as_deref(), to.as_deref(), dirs, deleted, limit),
+        } => cmd_timeline(
+            &db,
+            source,
+            from.as_deref(),
+            to.as_deref(),
+            dirs,
+            deleted,
+            limit,
+        ),
         Cmd::Tag {
             path,
             label,
@@ -165,7 +228,29 @@ fn main() -> Result<()> {
             remove,
         } => cmd_tag(&db, source, &path, &label, remove),
         Cmd::Tags { label } => cmd_tags(&db, label.as_deref()),
-        Cmd::Info => cmd_info(&db),
+        Cmd::Unlock { volume, source } => {
+            cmd_unlock(&mut db, passphrase.as_deref(), source, volume)
+        }
+        Cmd::Triage {
+            source,
+            quick,
+            json,
+        } => cmd_triage(&db, passphrase.as_deref(), source, quick, json),
+        Cmd::Report {
+            format,
+            out,
+            source,
+            quick,
+        } => cmd_report(
+            &db,
+            &case,
+            passphrase.as_deref(),
+            source,
+            quick,
+            &format,
+            out.as_deref(),
+        ),
+        Cmd::Info => cmd_info(&db, &case),
     }
 }
 
@@ -177,18 +262,29 @@ fn default_case() -> PathBuf {
     base.join("forlite").join("case.db")
 }
 
-fn cmd_add(db: &mut Db, image: &PathBuf, no_index: bool, case: &Path) -> Result<()> {
+fn cmd_add(
+    db: &mut Db,
+    image: &PathBuf,
+    no_index: bool,
+    case: &Path,
+    passphrase: Option<&str>,
+) -> Result<()> {
     let _ = no_index;
-    let s = ops::add_source(db, image, case)?;
+    let opts = ops::AddOpts {
+        passphrase: passphrase.filter(|p| !p.is_empty()).map(|p| p.to_string()),
+    };
+    let s = ops::add_source_opts(db, image, case, &opts)?;
     for l in &s.logs {
         println!("{l}");
     }
-    println!("selesai. case: {}", db_path_hint());
+    if !s.unlocked.is_empty() {
+        println!(
+            "{} volume LUKS terbuka (kunci hanya di memori; sertakan --passphrase untuk perintah berikutnya)",
+            s.unlocked.len()
+        );
+    }
+    println!("selesai. case: {}", case.display());
     Ok(())
-}
-
-fn db_path_hint() -> String {
-    std::env::var("FORLITE_CASE").unwrap_or_else(|_| default_case().display().to_string())
 }
 
 fn pick_source(db: &Db, source: Option<i64>) -> Result<(SourceRec, Vec<VolumeRec>)> {
@@ -224,7 +320,10 @@ fn first_indexed_volume(vols: &[VolumeRec]) -> Result<&VolumeRec> {
     vols.iter()
         .find(|v| {
             fsprobe::FsKind::Unknown.as_str() != v.fs_type
-                && matches!(v.fs_type.as_str(), "ext" | "ntfs" | "fat" | "squashfs" | "cpio")
+                && matches!(
+                    v.fs_type.as_str(),
+                    "ext" | "ntfs" | "fat" | "squashfs" | "cpio"
+                )
         })
         .or_else(|| vols.first())
         .context("source tidak punya volume")
@@ -302,28 +401,25 @@ fn print_nodes(nodes: &[NodeRec]) {
     }
 }
 
-fn cmd_ls(
-    db: &Db,
-    source: Option<i64>,
-    path: &str,
-    limit: usize,
-    deleted: bool,
-) -> Result<()> {
+fn cmd_ls(db: &Db, source: Option<i64>, path: &str, limit: usize, deleted: bool) -> Result<()> {
     let (src, vols) = pick_source(db, source)?;
     let vol = first_indexed_volume(&vols)?;
     println!(
         "source #{} {}  |  volume #{} {}",
-        src.id,
-        src.path,
-        vol.idx,
-        vol.fs_type
+        src.id, src.path, vol.idx, vol.fs_type
     );
     let nodes = db.list_dir(vol.id, path, limit, if deleted { Some(true) } else { None })?;
     print_nodes(&nodes);
     Ok(())
 }
 
-fn cmd_cat(db: &Db, source: Option<i64>, path: &str, limit: usize) -> Result<()> {
+fn cmd_cat(
+    db: &Db,
+    source: Option<i64>,
+    path: &str,
+    limit: usize,
+    keys: &HashMap<i64, Arc<CryptCtx>>,
+) -> Result<()> {
     let (src, vols) = pick_source(db, source)?;
     let vol = first_indexed_volume(&vols)?;
     let node = db
@@ -333,7 +429,7 @@ fn cmd_cat(db: &Db, source: Option<i64>, path: &str, limit: usize) -> Result<()>
         bail!("{path} adalah direktori");
     }
 
-    let out = ops::read_node_head(&src, vol, &node, limit)?;
+    let out = ops::read_node_head_key(&src, vol, &node, limit, keys.get(&vol.id))?;
     let n = out.len().min(limit);
     println!(
         "--- {} ({} byte, mode {}, source #{}) ---",
@@ -463,7 +559,14 @@ fn cmd_timeline(
         None => 0,
     };
     let to_ts = match to {
-        Some(s) => parse_time(s)? + if s.chars().all(|c| c.is_ascii_digit()) { 0 } else { 86399 },
+        Some(s) => {
+            parse_time(s)?
+                + if s.chars().all(|c| c.is_ascii_digit()) {
+                    0
+                } else {
+                    86399
+                }
+        }
         None => i64::MAX / 2,
     };
     let sources = db.sources()?;
@@ -503,13 +606,7 @@ fn cmd_timeline(
     Ok(())
 }
 
-fn cmd_tag(
-    db: &Db,
-    source: Option<i64>,
-    path: &str,
-    label: &str,
-    remove: bool,
-) -> Result<()> {
+fn cmd_tag(db: &Db, source: Option<i64>, path: &str, label: &str, remove: bool) -> Result<()> {
     if label.trim().is_empty() {
         bail!("label tag tidak boleh kosong");
     }
@@ -543,7 +640,10 @@ fn cmd_tags(db: &Db, label: Option<&str>) -> Result<()> {
     }
     for t in tags {
         let del = if t.deleted { " [deleted]" } else { "" };
-        println!("[{}] src{}:{}{}  (node #{})", t.label, t.source_id, t.path, del, t.node_id);
+        println!(
+            "[{}] src{}:{}{}  (node #{})",
+            t.label, t.source_id, t.path, del, t.node_id
+        );
     }
     Ok(())
 }
@@ -564,13 +664,7 @@ fn cmd_find(db: &Db, source: Option<i64>, all: bool, needle: &str, limit: usize)
             let hits = db.search_paths(vol.id, needle, limit)?;
             for h in hits {
                 let del = if h.deleted { " [deleted]" } else { "" };
-                println!(
-                    "{}:{}{}  ({})",
-                    src.id,
-                    h.path,
-                    del,
-                    human_size(h.size)
-                );
+                println!("{}:{}{}  ({})", src.id, h.path, del, human_size(h.size));
             }
         }
     }
@@ -622,7 +716,9 @@ fn cmd_grep(
             r.elapsed_ms,
             r.mb_per_s(),
             if threads == 0 {
-                std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(0)
             } else {
                 threads
             }
@@ -643,9 +739,9 @@ fn cmd_grep(
     Ok(())
 }
 
-fn cmd_info(db: &Db) -> Result<()> {
+fn cmd_info(db: &Db, case: &Path) -> Result<()> {
     let sources = db.sources()?;
-    println!("case: {}", db_path_hint());
+    println!("case: {}", case.display());
     if sources.is_empty() {
         println!("(belum ada source)");
         return Ok(());
@@ -661,8 +757,22 @@ fn cmd_info(db: &Db) -> Result<()> {
         );
         for v in db.volumes(s.id)? {
             let st = db.stats(v.id)?;
+            let luks = match v.luks_meta() {
+                Some(m) => format!(
+                    " luks=LUKS{} {}/{} {}",
+                    m.version,
+                    m.cipher,
+                    m.mode,
+                    if v.fs_type == "luks" {
+                        "terkunci"
+                    } else {
+                        "terbuka"
+                    }
+                ),
+                None => String::new(),
+            };
             println!(
-                "   vol {} offset={} fs={}{} -> {} entry ({} dir, {} file, {} deleted, {})",
+                "   vol {} offset={} fs={}{}{} -> {} entry ({} dir, {} file, {} deleted, {})",
                 v.idx,
                 v.offset,
                 v.fs_type,
@@ -670,12 +780,211 @@ fn cmd_info(db: &Db) -> Result<()> {
                     .as_ref()
                     .map(|l| format!(" [{l}]"))
                     .unwrap_or_default(),
+                luks,
                 st.total,
                 st.dirs,
                 st.files,
                 st.deleted,
                 human_size(st.bytes)
             );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_unlock(
+    db: &mut Db,
+    passphrase: Option<&str>,
+    source: Option<i64>,
+    volume: Option<i64>,
+) -> Result<()> {
+    let pass = passphrase
+        .filter(|p| !p.is_empty())
+        .context("passphrase wajib: pakai --passphrase atau env FORLITE_PASSPHRASE")?;
+    let mut targets: Vec<VolumeRec> = Vec::new();
+    if let Some(vid) = volume {
+        let v = db
+            .volume_by_id(vid)?
+            .with_context(|| format!("volume #{vid} tidak ada"))?;
+        targets.push(v);
+    } else {
+        for s in db.sources()? {
+            if let Some(sid) = source {
+                if s.id != sid {
+                    continue;
+                }
+            }
+            for v in db.volumes(s.id)? {
+                if v.luks_meta().is_some() && v.fs_type == "luks" {
+                    targets.push(v);
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        println!("(tidak ada volume LUKS terkunci)");
+        return Ok(());
+    }
+    for v in targets {
+        match ops::unlock_volume(db, v.id, pass) {
+            Ok(u) => {
+                for l in &u.logs {
+                    println!("{l}");
+                }
+                println!(
+                    "volume #{} (source #{}) terbuka: fs={} ({} entry)",
+                    u.volume_id, v.source_id, u.fs_type, u.entries
+                );
+            }
+            Err(e) => {
+                if volume.is_some() {
+                    return Err(e);
+                }
+                println!(
+                    "volume #{} (source #{}): gagal unlock: {e:#}",
+                    v.id, v.source_id
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_triage(
+    db: &Db,
+    passphrase: Option<&str>,
+    source: Option<i64>,
+    quick: bool,
+    json: bool,
+) -> Result<()> {
+    let keys = ops::collect_keys(db, passphrase);
+    let opts = triage::TriageOpts {
+        source_id: source,
+        quick,
+        passphrase: passphrase.map(|p| p.to_string()),
+        keys,
+    };
+    let r = triage::run(db, &opts)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+        return Ok(());
+    }
+    println!(
+        "triage : {} volume dipindai, {} dilewati; {} file ({}), {} byte volume, {} ms{}",
+        r.stats.volumes_scanned,
+        r.stats.volumes_skipped,
+        r.stats.files_scanned,
+        human_size(r.stats.bytes_file_scanned as i64),
+        r.stats.bytes_raw_scanned,
+        r.stats.elapsed_ms,
+        if r.quick { " [quick]" } else { "" }
+    );
+    println!();
+    println!("== Flag ({}) ==", r.flags.len());
+    if r.flags.is_empty() {
+        println!("(tidak ada flag)");
+    }
+    for f in &r.flags {
+        let path = f
+            .path
+            .as_ref()
+            .map(|p| {
+                format!(
+                    "src{}:{}{}",
+                    f.source_id,
+                    p,
+                    if f.deleted { " [deleted]" } else { "" }
+                )
+            })
+            .unwrap_or_else(|| "(byte volume)".into());
+        let off = f
+            .offset
+            .map(|o| format!(" offset=0x{o:x}"))
+            .unwrap_or_default();
+        let foff = f
+            .in_file_offset
+            .map(|o| format!(" file_offset=0x{o:x}"))
+            .unwrap_or_default();
+        println!("  {}  {}{}{}", f.value, path, off, foff);
+    }
+    println!("\n== Temuan lain ({}) ==", r.suspicious.len());
+    if r.suspicious.is_empty() {
+        println!("(tidak ada)");
+    }
+    for n in &r.suspicious {
+        println!(
+            "  [{}] src{}:{}{}  ({})",
+            n.reason,
+            n.source_id,
+            n.path,
+            if n.deleted { " [deleted]" } else { "" },
+            human_size(n.size)
+        );
+    }
+    println!("\n== File terhapus ({}) ==", r.deleted.len());
+    if r.deleted.is_empty() {
+        println!("(tidak ada)");
+    }
+    for d in &r.deleted {
+        println!(
+            "  src{}:{}{}  ({}, inode {})",
+            d.source_id,
+            d.path,
+            if d.mtime > 0 {
+                format!("  [{}]", fmt_time(d.mtime))
+            } else {
+                String::new()
+            },
+            human_size(d.size),
+            d.inode
+        );
+    }
+    if !r.notes.is_empty() {
+        println!("\n== Catatan ==");
+        for n in &r.notes {
+            println!("  - {n}");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_report(
+    db: &Db,
+    case: &Path,
+    passphrase: Option<&str>,
+    source: Option<i64>,
+    quick: bool,
+    format: &str,
+    out: Option<&Path>,
+) -> Result<()> {
+    let keys = ops::collect_keys(db, passphrase);
+    let tr = triage::run(
+        db,
+        &triage::TriageOpts {
+            source_id: source,
+            quick,
+            passphrase: passphrase.map(|p| p.to_string()),
+            keys,
+        },
+    )?;
+    let rep = report::build(db, tr, case)?;
+    let rendered = match format.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => report::render_markdown(&rep),
+        "html" | "htm" => report::render_html(&rep),
+        "json" => report::render_json(&rep)?,
+        other => bail!("format `{other}` tidak dikenal (pakai md|html|json)"),
+    };
+    match out {
+        Some(p) => {
+            std::fs::write(p, rendered)?;
+            println!("laporan ditulis ke {}", p.display());
+        }
+        None => {
+            print!("{rendered}");
+            if !rendered.ends_with('\n') {
+                println!();
+            }
         }
     }
     Ok(())
