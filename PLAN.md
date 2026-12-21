@@ -555,10 +555,14 @@ triage/note/rules/remove). Layout penuh dengan kartu + grafik SVG inline
   berhenti tepat di aktivitas terakhir (tidak sampai "sekarang"); stacked
   allocated (teal) vs deleted (rose); label sumbu berubah sesuai skala
   (jam atau tanggal aktual); scroll horizontal bila padat.
-- **File types** (kartu sendiri): donut tipe file (top 8 ekstensi + "other")
-  dengan legend persen/jumlah. Histogram ukuran file dihapus dari UI.
-- **Per volume**: chart bar horizontal stacked allocated vs deleted per
-  volume (label volume/FS, ukuran file + jumlah files/deleted).
+- **File types** (kartu sendiri): di overview utama hanya donut (tanpa
+  legend/scroll) dengan tombol ikon jendela di header yang membuka modal
+  berisi donut besar, legend lengkap tanpa scroll, dan penjelasan (top 8
+  ekstensi + `other`, tanpa ekstensi = `(none)`). Histogram ukuran file
+  dihapus dari UI.
+- **Per volume**: histogram vertikal bergaya timeline (bar stacked
+  allocated teal vs deleted rose, sumbu jumlah file, label volume/FS +
+  jumlah files/deleted + ukuran per kolom).
 - **Triage summary**: pill/chip berwarna cerah per kategori (flags,
   suspicious, deleted, mismatch, encrypted, interesting) + catatan singkat.
 - **Daftar penting (clickable)**: file terbesar top 10, file terbaru
@@ -834,7 +838,8 @@ Rincian desain di 6.9. Scope inti:
 - [x] Overview redesign: 6 KPI tile, activity timeline hero (bucket aktif
       diselaraskan dari mtime pertama, celah kosong dilewati, bucket terakhir
       berhenti di aktivitas terakhir, label jam/tanggal aktual), File types
-      donut card terpisah (tanpa file sizes), Per volume chart bar
+      donut card terpisah tanpa legend (modal ikon jendela berisi full chart
+      + penjelasan; tanpa file sizes), Per volume histogram vertikal
       allocated/deleted, pill triage, banner kondisional, palet cerah
       non-biru (`--chart-1..7`), selector All/single source di KPI Sources
       (`/api/overview?source_id=`).

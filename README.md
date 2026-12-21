@@ -133,14 +133,16 @@ factor.
   to the first mtime, idle gaps skipped/merged, last bucket stops at the
   last activity, stacked allocated vs deleted with changing actual date/hour
   labels; `/api/overview?source_id=` can scope every stat to one source or
-  combine all). Below it: a **File types** donut card with legend, a
-  **Per volume** stacked bar chart (allocated vs deleted, files/size),
-  largest/recently-modified files, tags and analyst-note cards, and triage
-  summary pills; conditional indexing/locked/error banners replace dedicated
-  cards. A selector right in the **Sources** KPI tile switches between
-  **All sources** and any single source. Charts use a bright varied semantic
-  palette (CSS variables) rather than blue bars. Clicking items opens the
-  preview or jumps to the related tab; empty states are explicit.
+  combine all). Below it: a compact **File types** donut card (donut only;
+  a window-icon button opens a modal with the full-size chart, complete
+  extension legend and an explanation), a **Per volume** vertical histogram
+  (timeline-style stacked bars for allocated vs deleted, files/size per
+  volume), largest/recently-modified files, tags and analyst-note cards, and
+  triage summary pills; conditional indexing/locked/error banners replace
+  dedicated cards. A selector right in the **Sources** KPI tile switches
+  between **All sources** and any single source. Charts use a bright varied
+  semantic palette (CSS variables) rather than blue bars. Clicking items
+  opens the preview or jumps to the related tab; empty states are explicit.
 - **Indexing progress** — adding/indexing evidence (Landing "Create case"
   or workspace "Add & index") streams SSE `source` `progress` events and
   shows a stage label + percentage progress bar; creating a case with a

@@ -1668,6 +1668,16 @@ export function OverviewView({
   ) => void;
   openMenu: OpenMenu;
 }) {
+  const [extOpen, setExtOpen] = useState(false);
+  useEffect(() => {
+    if (!extOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExtOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [extOpen]);
+
   if (loading && !data) return <div className="muted pad">Loading overview…</div>;
   if (error && !data) return <div className="muted pad">{error}</div>;
   if (!data) return <div className="muted pad">No overview data.</div>;
@@ -1714,6 +1724,38 @@ export function OverviewView({
     donutAcc += len;
     return seg;
   });
+  const donutGraphic = (
+    <>
+      <svg className="donut" viewBox="0 0 120 120" role="img" aria-label="File types donut chart">
+        <circle cx="60" cy="60" r={donutR} fill="none" stroke="var(--bg)" strokeWidth="15" />
+        {donutSegs.map((seg) => (
+          <circle
+            key={seg.name}
+            cx="60"
+            cy="60"
+            r={donutR}
+            fill="none"
+            stroke={seg.color}
+            strokeWidth="15"
+            strokeDasharray={`${seg.len} ${donutC - seg.len}`}
+            strokeDashoffset={-seg.offset}
+            transform="rotate(-90 60 60)"
+          >
+            <title>{`${seg.name}: ${seg.count.toLocaleString()} files (${seg.pct.toFixed(1)}%)`}</title>
+          </circle>
+        ))}
+      </svg>
+      <div className="donut-center">
+        <b>{data.files.toLocaleString()}</b>
+        <span>files</span>
+      </div>
+    </>
+  );
+  const selectedSource = sources.find((s) => s.id === sourceFilter);
+  const scopeLabel =
+    sourceFilter == null
+      ? "All sources"
+      : selectedSource?.path ?? `Source #${sourceFilter}`;
 
   const errorSources = data.source_states.filter((s) => s.state === "error");
   const triageItems = [
@@ -1875,46 +1917,26 @@ export function OverviewView({
 
       <div className="overview-grid">
         <section className="ov-card">
-          <h3>File types <span className="muted small">top extensions</span></h3>
+          <h3>
+            File types <span className="muted small">top extensions</span>
+            <button
+              className="icon-btn ov-expand-btn"
+              onClick={() => setExtOpen(true)}
+              aria-label="Open full file types chart"
+              title="Open full chart and explanation"
+              disabled={exts.length === 0}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 9h18M9 9v11" />
+              </svg>
+            </button>
+          </h3>
           {exts.length === 0 ? (
             <div className="muted small pad">No files.</div>
           ) : (
-            <div className="donut-layout">
-              <div className="donut-box">
-                <svg className="donut" viewBox="0 0 120 120" role="img" aria-label="File types donut chart">
-                  <circle cx="60" cy="60" r={donutR} fill="none" stroke="var(--bg)" strokeWidth="15" />
-                  {donutSegs.map((seg) => (
-                    <circle
-                      key={seg.name}
-                      cx="60"
-                      cy="60"
-                      r={donutR}
-                      fill="none"
-                      stroke={seg.color}
-                      strokeWidth="15"
-                      strokeDasharray={`${seg.len} ${donutC - seg.len}`}
-                      strokeDashoffset={-seg.offset}
-                      transform="rotate(-90 60 60)"
-                    >
-                      <title>{`${seg.name}: ${seg.count.toLocaleString()} files (${seg.pct.toFixed(1)}%)`}</title>
-                    </circle>
-                  ))}
-                </svg>
-                <div className="donut-center">
-                  <b>{data.files.toLocaleString()}</b>
-                  <span>files</span>
-                </div>
-              </div>
-              <div className="donut-legend">
-                {donutSegs.map((seg) => (
-                  <div key={seg.name} className="donut-row" title={`${seg.name}: ${seg.count.toLocaleString()} files`}>
-                    <i style={{ background: seg.color }} />
-                    <span className="mono donut-name">{seg.name}</span>
-                    <span className="muted donut-pct">{seg.pct.toFixed(1)}%</span>
-                    <span className="mono donut-count">{seg.count.toLocaleString()}</span>
-                  </div>
-                ))}
-              </div>
+            <div className="donut-solo">
+              <div className="donut-box ov-main-donut">{donutGraphic}</div>
             </div>
           )}
         </section>
@@ -1930,34 +1952,59 @@ export function OverviewView({
           {data.per_volume.length === 0 ? (
             <div className="muted small pad">No volumes.</div>
           ) : (
-            <div className="ov-bars">
-              {data.per_volume.map((v) => (
+            <div className="pv-chart">
+              <div className="pv-yaxis mono small" aria-hidden="true">
+                <span>{volMax.toLocaleString()}</span>
+                <span>0</span>
+              </div>
+              <div className="tl-scroll">
                 <div
-                  key={v.volume_id}
-                  className="ov-bar-row"
-                  title={`src${v.source_id}: ${v.source_path}${v.luks_locked ? " (LUKS locked)" : ""}`}
+                  className="pv-plot"
+                  style={{ gridTemplateColumns: `repeat(${data.per_volume.length}, minmax(84px, 1fr))` }}
+                  role="img"
+                  aria-label="Per-volume file histogram"
                 >
-                  <span className="ov-bar-label mono">
-                    #{v.volume_id} {v.fs_type}{v.luks_locked ? " (locked)" : ""}
-                  </span>
-                  <div className="ov-bar-track stacked">
-                    <div
-                      className="ov-bar-fill"
-                      style={{ width: `${(v.files / volMax) * 100}%` }}
-                    />
-                    {v.deleted > 0 && (
+                  {data.per_volume.map((v) => {
+                    const total = v.files + v.deleted;
+                    const h = total > 0 ? Math.max(3, (total / volMax) * 100) : 0;
+                    return (
                       <div
-                        className="ov-bar-fill deleted"
-                        style={{ width: `${(v.deleted / volMax) * 100}%` }}
-                      />
-                    )}
-                  </div>
-                  <span className="ov-bar-val mono">
-                    {fmtSize(v.bytes)} · {v.files.toLocaleString()}
-                    {v.deleted ? ` (+${v.deleted})` : ""}
-                  </span>
+                        key={v.volume_id}
+                        className="pv-col"
+                        title={`src${v.source_id}: ${v.source_path} — ${v.files.toLocaleString()} files${v.deleted ? `, ${v.deleted.toLocaleString()} deleted` : ""}, ${fmtSize(v.bytes)}${v.luks_locked ? " (LUKS locked)" : ""}`}
+                      >
+                        <div className="pv-bar-area">
+                          {total === 0 ? (
+                            <div className="pv-zero">0</div>
+                          ) : (
+                            <div className="pv-bar" style={{ height: `${h}%` }}>
+                              <div
+                                className="pv-seg alloc"
+                                style={{ height: `${(v.files / total) * 100}%` }}
+                              />
+                              {v.deleted > 0 && (
+                                <div
+                                  className="pv-seg del"
+                                  style={{ height: `${(v.deleted / total) * 100}%` }}
+                                />
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <div className="pv-tick">
+                          <span className="pv-tick-main mono">#{v.volume_id} {v.fs_type}</span>
+                          <span className="pv-tick-sub mono">
+                            {v.files.toLocaleString()}{v.deleted ? ` +${v.deleted.toLocaleString()}` : ""}
+                          </span>
+                          <span className="pv-tick-sub mono">
+                            {v.luks_locked ? "locked" : fmtSize(v.bytes)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              </div>
             </div>
           )}
         </section>
@@ -2112,6 +2159,70 @@ export function OverviewView({
           )}
         </section>
       </div>
+
+      {extOpen && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setExtOpen(false);
+          }}
+        >
+          <div
+            className="modal filetypes-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="filetypes-modal-title"
+          >
+            <div className="modal-head">
+              <h3 id="filetypes-modal-title">File types — full chart</h3>
+              <div className="spacer" />
+              <button className="btn small" onClick={() => setExtOpen(false)}>
+                Close
+              </button>
+            </div>
+            <div className="filetypes-body">
+              <div className="filetypes-scope small">
+                <span className="muted">Scope:</span>{" "}
+                <span className="mono">{scopeLabel}</span>{" "}
+                <span className="muted">· {data.files.toLocaleString()} files across {data.volumes} volume{data.volumes === 1 ? "" : "s"}</span>
+              </div>
+              {exts.length === 0 ? (
+                <div className="muted small pad">No files.</div>
+              ) : (
+                <div className="filetypes-top">
+                  <div className="donut-box filetypes-donut">{donutGraphic}</div>
+                  <div className="donut-legend filetypes-legend">
+                    {donutSegs.map((seg) => (
+                      <div
+                        key={seg.name}
+                        className="donut-row"
+                        title={`${seg.name}: ${seg.count.toLocaleString()} files`}
+                      >
+                        <i style={{ background: seg.color }} />
+                        <span className="mono donut-name">{seg.name}</span>
+                        <span className="muted donut-pct">{seg.pct.toFixed(1)}%</span>
+                        <span className="mono donut-count">{seg.count.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="filetypes-explain">
+                <p>
+                  File types are grouped by the lowercase extension of each file name in the current
+                  overview scope.
+                </p>
+                <p>
+                  The top 8 extensions are shown individually; all remaining extensions are combined
+                  into <b className="mono">other</b>. Files with no extension are counted as{" "}
+                  <b className="mono">(none)</b>. Percentages and the center total are based on all{" "}
+                  {data.files.toLocaleString()} indexed files.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

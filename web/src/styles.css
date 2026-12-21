@@ -2452,6 +2452,7 @@ select.input {
 .overview-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  align-items: start;
   gap: 12px;
   margin-bottom: 14px;
 }
@@ -3510,4 +3511,193 @@ body.resizing-row {
 .ov-pill.tone-deleted span {
   color: inherit;
   opacity: 0.85;
+}
+
+/* File types: compact donut card + full-chart modal */
+.donut-solo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+.donut-box.ov-main-donut {
+  width: 150px;
+  height: 150px;
+}
+.ov-expand-btn {
+  margin-left: auto;
+  align-self: center;
+  width: 24px;
+  height: 24px;
+}
+.ov-expand-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.filetypes-modal {
+  width: min(720px, 92vw);
+  max-height: 88vh;
+}
+.filetypes-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+}
+.filetypes-scope {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.filetypes-top {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  min-width: 0;
+}
+.filetypes-donut {
+  flex: none;
+  width: 210px;
+  height: 210px;
+}
+.filetypes-donut .donut-center b {
+  font-size: 24px;
+}
+.filetypes-legend {
+  flex: 1;
+  min-width: 0;
+  max-height: none;
+  overflow: visible;
+  gap: 6px;
+}
+.filetypes-body .donut-row {
+  font-size: 13px;
+  grid-template-columns: 11px minmax(0, 1fr) auto auto;
+  gap: 8px;
+}
+.filetypes-body .donut-row > i {
+  width: 11px;
+  height: 11px;
+}
+.filetypes-explain {
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.filetypes-explain p {
+  margin: 0;
+}
+.filetypes-explain p + p {
+  margin-top: 6px;
+}
+@media (max-width: 640px) {
+  .filetypes-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .filetypes-donut {
+    align-self: center;
+  }
+}
+
+/* Per-volume vertical histogram (mirrors the timeline chart) */
+.pv-chart {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.pv-yaxis {
+  flex: none;
+  width: 36px;
+  height: 140px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding-top: 1px;
+}
+.pv-plot {
+  display: grid;
+  gap: 6px;
+  min-width: 100%;
+  align-items: stretch;
+}
+.pv-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pv-bar-area {
+  height: 140px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background-image: repeating-linear-gradient(
+    to top,
+    transparent 0,
+    transparent calc(25% - 1px),
+    var(--line-soft) calc(25% - 1px),
+    var(--line-soft) 25%
+  );
+  border-bottom: 1px solid var(--line);
+}
+.pv-bar {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  max-width: 46px;
+  min-width: 6px;
+  border-radius: 3px 3px 0 0;
+  overflow: hidden;
+  transition: opacity 0.12s;
+}
+.pv-col:hover .pv-bar {
+  opacity: 0.84;
+}
+.pv-seg {
+  width: 100%;
+  min-height: 0;
+}
+.pv-seg.alloc {
+  background: var(--chart-alloc);
+}
+.pv-seg.del {
+  background: var(--chart-del);
+}
+.pv-zero {
+  padding-bottom: 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.pv-tick {
+  min-height: 44px;
+  padding-top: 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--text);
+  text-align: center;
+}
+.pv-tick-main {
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-tick-sub {
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
 }
