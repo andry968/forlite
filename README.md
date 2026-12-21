@@ -8,8 +8,8 @@ polish (2-row topbar, text nav, scoped context menu, host-folder export),
 file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
 `hash_cache`), extra preview viewers (Strings, Image, Archive, Document),
 the Overview dashboard (activity-based timeline hero, 6 KPI tiles with an
-all-sources/single-source selector, file-type donut card, per-volume stacked
-chart, triage pills), preview
+all-sources/single-source gear overlay above them, equal-height file-type
+donut / per-volume stacked chart / largest-files cards, triage pills), preview
 inspector polish (header tag chips, compact grouped metadata, resizable meta
 splitter), SSE indexing progress bars on Landing/workspace, per-source
 removal from a case with a custom confirmation modal (case data only —
@@ -139,8 +139,11 @@ factor.
   (timeline-style stacked bars for allocated vs deleted, files/size per
   volume), largest/recently-modified files, tags and analyst-note cards, and
   triage summary pills; conditional indexing/locked/error banners replace
-  dedicated cards. A selector right in the **Sources** KPI tile switches
-  between **All sources** and any single source. Charts use a bright varied
+  dedicated cards. A gear button above the KPI row (top-right) opens a
+  downward overlay with **All sources** / single-source choices and
+  OK/Cancel (outside click or Escape cancels; OK reloads every overview stat
+  via `source_id`). File types, Per volume and Largest files share the same
+  card height; the donut and histogram stretch to fill it. Charts use a bright varied
   semantic palette (CSS variables) rather than blue bars. Clicking items
   opens the preview or jumps to the related tab; empty states are explicit.
 - **Indexing progress** — adding/indexing evidence (Landing "Create case"

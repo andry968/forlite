@@ -545,10 +545,12 @@ Tab **Overview** di antara Main dan Timeline; data dari `GET /api/overview`
 triage/note/rules/remove). Layout penuh dengan kartu + grafik SVG inline
 (tanpa dependency chart berat):
 
-- **6 KPI tile**: Sources (dengan selector All sources / satu source di dalam
-  tile; pilihan difilter lewat `GET /api/overview?source_id=` untuk seluruh
-  statistik), Volumes, Entries, Files, Deleted, Size (Tags/Notes/Flags
-  dihapus karena kartu/daftar di bawah sudah menuju ke sana).
+- **6 KPI tile**: Sources, Volumes, Entries, Files, Deleted, Size
+  (Tags/Notes/Flags dihapus karena kartu/daftar di bawah sudah menuju ke
+  sana). Di atas baris KPI (kanan atas) ada tombol gear yang membuka overlay
+  ke bawah berisi pilihan All sources / satu source dengan tombol OK dan
+  Cancel; klik di luar overlay atau Escape = Cancel. Pilihan baru diterapkan
+  saat OK lewat `GET /api/overview?source_id=` untuk seluruh statistik.
 - **Activity timeline hero**: grafik lebar penuh; bucket jam/hari/minggu
   diselaraskan dari mtime pertama, hanya bucket berisi file yang dikembalikan
   (celah kosong dilewati, digabung bila >72 bucket aktif), bucket terakhir
@@ -563,6 +565,10 @@ triage/note/rules/remove). Layout penuh dengan kartu + grafik SVG inline
 - **Per volume**: histogram vertikal bergaya timeline (bar stacked
   allocated teal vs deleted rose, sumbu jumlah file, label volume/FS +
   jumlah files/deleted + ukuran per kolom).
+- **Tinggi kartu**: File types, Per volume, dan Largest files memakai tinggi
+  yang sama (grid 3 kolom di layar lebar, 2/1 kolom di layar kecil); donut
+  dan histogram memanjang mengisi tinggi kartu, daftar Largest files scroll
+  di dalam kartu.
 - **Triage summary**: pill/chip berwarna cerah per kategori (flags,
   suspicious, deleted, mismatch, encrypted, interesting) + catatan singkat.
 - **Daftar penting (clickable)**: file terbesar top 10, file terbaru
@@ -841,8 +847,10 @@ Rincian desain di 6.9. Scope inti:
       donut card terpisah tanpa legend (modal ikon jendela berisi full chart
       + penjelasan; tanpa file sizes), Per volume histogram vertikal
       allocated/deleted, pill triage, banner kondisional, palet cerah
-      non-biru (`--chart-1..7`), selector All/single source di KPI Sources
-      (`/api/overview?source_id=`).
+      non-biru (`--chart-1..7`), kartu chart sama tinggi (donut + histogram
+      mengisi kartu), selector All/single source lewat overlay tombol gear
+      di atas baris KPI (OK/Cancel, klik luar = Cancel;
+      `/api/overview?source_id=`).
 - [x] Progress bar indexing berbasis SSE di Landing (Create case) dan sidebar
       workspace (Add & index); `api_add_source` memakai
       `add_source_opts_progress`, skala progress 0–100.

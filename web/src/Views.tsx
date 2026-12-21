@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   apiText,
@@ -1669,6 +1669,9 @@ export function OverviewView({
   openMenu: OpenMenu;
 }) {
   const [extOpen, setExtOpen] = useState(false);
+  const [srcMenuOpen, setSrcMenuOpen] = useState(false);
+  const [srcDraft, setSrcDraft] = useState<number | null>(null);
+  const srcMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!extOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1677,6 +1680,23 @@ export function OverviewView({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [extOpen]);
+  useEffect(() => {
+    if (!srcMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (srcMenuRef.current && !srcMenuRef.current.contains(e.target as HTMLElement)) {
+        setSrcMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSrcMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [srcMenuOpen]);
 
   if (loading && !data) return <div className="muted pad">Loading overview…</div>;
   if (error && !data) return <div className="muted pad">{error}</div>;
@@ -1804,33 +1824,76 @@ export function OverviewView({
         </div>
       )}
 
-      <div className="kpi-row kpi-row-6">
-        <div className="kpi kpi-sources" title="Choose all sources or one source">
-          <label>Sources</label>
-          <div className="kpi-source-row">
-            <b>{data.sources}</b>
-            <select
-              className="kpi-source-select"
-              aria-label="Overview source filter"
-              title={
-                sourceFilter == null
-                  ? "Showing all sources"
-                  : `Showing only ${sources.find((s) => s.id === sourceFilter)?.path ?? `source #${sourceFilter}`}`
-              }
-              value={sourceFilter ?? "all"}
-              onChange={(e) =>
-                onSourceFilter(e.target.value === "all" ? null : Number(e.target.value))
-              }
-            >
-              <option value="all">All sources</option>
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.path.split("/").pop() || s.path} (#{s.id})
-                </option>
-              ))}
-            </select>
-          </div>
+      <div className="ov-toolbar">
+        <span className="ov-scope muted small" title={scopeLabel}>
+          Source: <b className="mono">{sourceFilter == null ? "All sources" : selectedSource?.path.split("/").pop() || scopeLabel}</b>
+        </span>
+        <div className="ov-source-menu" ref={srcMenuRef}>
+          <button
+            className={"icon-btn ov-gear-btn" + (srcMenuOpen ? " active" : "")}
+            onClick={() => {
+              setSrcDraft(sourceFilter);
+              setSrcMenuOpen((v) => !v);
+            }}
+            aria-haspopup="dialog"
+            aria-expanded={srcMenuOpen}
+            aria-label="Choose overview source"
+            title="Choose overview source"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          {srcMenuOpen && (
+            <div className="ov-menu" role="dialog" aria-label="Choose overview source">
+              <div className="ov-menu-list" role="radiogroup" aria-label="Overview source">
+                <label className="radio-chk ov-menu-opt">
+                  <input
+                    type="radio"
+                    name="ov-source"
+                    checked={srcDraft === null}
+                    onChange={() => setSrcDraft(null)}
+                  />
+                  <span className="mono ov-menu-name">All sources</span>
+                  <span className="muted small">{sources.length}</span>
+                </label>
+                {sources.map((s) => (
+                  <label key={s.id} className="radio-chk ov-menu-opt" title={s.path}>
+                    <input
+                      type="radio"
+                      name="ov-source"
+                      checked={srcDraft === s.id}
+                      onChange={() => setSrcDraft(s.id)}
+                    />
+                    <span className="mono ov-menu-name">{s.path.split("/").pop() || s.path}</span>
+                    <span className="muted small">#{s.id}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="ov-menu-actions">
+                <button className="btn small" onClick={() => setSrcMenuOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn small btn-primary"
+                  onClick={() => {
+                    onSourceFilter(srcDraft);
+                    setSrcMenuOpen(false);
+                  }}
+                >
+                  OK
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+      </div>
+
+      <div className="kpi-row kpi-row-6">
+        <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
+          <label>Sources</label><b>{data.sources}</b>
+        </button>
         <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
           <label>Volumes</label><b>{data.volumes}</b>
         </button>
@@ -1916,7 +1979,7 @@ export function OverviewView({
       </section>
 
       <div className="overview-grid">
-        <section className="ov-card">
+        <section className="ov-card ov-chart-card">
           <h3>
             File types <span className="muted small">top extensions</span>
             <button
@@ -1941,7 +2004,7 @@ export function OverviewView({
           )}
         </section>
 
-        <section className="ov-card">
+        <section className="ov-card ov-chart-card">
           <h3>
             Per volume <span className="muted small">files + deleted</span>
             <span className="ov-mini-legend small">
@@ -2009,7 +2072,7 @@ export function OverviewView({
           )}
         </section>
 
-        <section className="ov-card">
+        <section className="ov-card ov-chart-card">
           <h3>Largest files <span className="muted small">top 10</span></h3>
           {data.top_largest.length === 0 ? (
             <div className="muted small pad">No files.</div>

@@ -2451,10 +2451,28 @@ select.input {
 }
 .overview-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  align-items: start;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 12px;
   margin-bottom: 14px;
+}
+.ov-chart-card {
+  height: clamp(320px, 38vh, 420px);
+}
+.ov-chart-card .ov-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+@media (max-width: 1150px) {
+  .overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .ov-card {
   background: var(--surface);
@@ -3180,36 +3198,83 @@ body.resizing-row {
 .kpi-row-6 {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
-.kpi-sources {
-  gap: 4px;
+.ov-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+  min-height: 28px;
+  position: relative;
 }
-.kpi-source-row {
+.ov-scope {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-source-menu {
+  position: relative;
+  flex: none;
+}
+.ov-gear-btn {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.ov-gear-btn.active,
+.ov-gear-btn:hover {
+  color: var(--accent-hover);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.ov-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 270px;
+  max-width: calc(100vw - 40px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ov-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 250px;
+  overflow: auto;
+}
+.ov-menu-opt {
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
   min-width: 0;
 }
-.kpi-source-row b {
-  flex: none;
+.ov-menu-opt:hover {
+  background: var(--accent-soft);
 }
-.kpi-source-select {
+.ov-menu-name {
   flex: 1;
   min-width: 0;
-  width: 100%;
-  height: 24px;
-  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 4px;
-  cursor: pointer;
-  outline: none;
 }
-.kpi-source-select:hover,
-.kpi-source-select:focus {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+.ov-menu-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
 }
 .ov-mini-legend {
   margin-left: auto;
@@ -3513,16 +3578,21 @@ body.resizing-row {
   opacity: 0.85;
 }
 
-/* File types: compact donut card + full-chart modal */
+/* File types: donut card + full-chart modal */
 .donut-solo {
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 0 8px;
+  padding: 0;
 }
 .donut-box.ov-main-donut {
-  width: 150px;
-  height: 150px;
+  flex: 0 1 auto;
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
 }
 .ov-expand-btn {
   margin-left: auto;
@@ -3606,15 +3676,28 @@ body.resizing-row {
 
 /* Per-volume vertical histogram (mirrors the timeline chart) */
 .pv-chart {
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: stretch;
   gap: 8px;
   min-width: 0;
 }
+.pv-chart .tl-scroll {
+  display: flex;
+  min-height: 0;
+}
+.pv-chart .pv-plot {
+  flex: 1;
+  height: 100%;
+}
+.pv-chart .pv-col {
+  height: 100%;
+}
 .pv-yaxis {
   flex: none;
   width: 36px;
-  height: 140px;
+  height: auto;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -3635,7 +3718,9 @@ body.resizing-row {
   flex-direction: column;
 }
 .pv-bar-area {
-  height: 140px;
+  height: auto;
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -3652,7 +3737,7 @@ body.resizing-row {
   display: flex;
   flex-direction: column-reverse;
   width: 100%;
-  max-width: 46px;
+  max-width: 64px;
   min-width: 6px;
   border-radius: 3px 3px 0 0;
   overflow: hidden;
@@ -3678,6 +3763,7 @@ body.resizing-row {
   color: var(--muted);
 }
 .pv-tick {
+  flex: none;
   min-height: 44px;
   padding-top: 5px;
   display: flex;
