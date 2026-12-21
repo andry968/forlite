@@ -213,7 +213,10 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
     }
     let locked_volumes = locked.len();
 
-    // Timeline range + histogram adaptif (jam/hari/minggu).
+    // Timeline range + histogram aktivitas: bucket diselaraskan dari mtime
+    // pertama, hanya bucket yang benar-benar berisi file yang dikembalikan
+    // (celah kosong otomatis dilewati), dan bucket terakhir berhenti tepat di
+    // aktivitas terakhir (bukan dibulatkan sampai "sekarang").
     let (tmin, tmax, dated_files) = db.timeline_range()?;
     let mut histogram: Vec<HistBucket> = Vec::new();
     if let (Some(lo), Some(hi)) = (tmin, tmax) {
@@ -226,24 +229,24 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
             7 * 86400
         };
         let mut stmt = db.conn.prepare(
-            "SELECT (mtime / ?1) * ?1 AS b,
+            "SELECT ?2 + ((mtime - ?2) / ?1) * ?1 AS b,
                     SUM(CASE WHEN deleted=0 THEN 1 ELSE 0 END),
                     SUM(CASE WHEN deleted=1 THEN 1 ELSE 0 END)
              FROM node WHERE kind=1 AND mtime > 0 GROUP BY b ORDER BY b",
         )?;
-        let rows = stmt.query_map([bucket], |r| {
+        let rows = stmt.query_map([bucket, lo], |r| {
             let start: i64 = r.get(0)?;
             Ok(HistBucket {
                 start,
-                end: start + bucket,
+                end: (start + bucket).min(hi),
                 allocated: r.get(1)?,
                 deleted: r.get(2)?,
             })
         })?;
         histogram = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        // Batasi ke 160 bucket supaya grafik tetap ringan.
-        if histogram.len() > 160 {
-            let factor = (histogram.len() + 159) / 160;
+        // Batasi ke 72 bucket aktivitas supaya grafik tetap terbaca & ringan.
+        if histogram.len() > 72 {
+            let factor = (histogram.len() + 71) / 72;
             let mut merged: Vec<HistBucket> = Vec::new();
             for (i, b) in histogram.into_iter().enumerate() {
                 let idx = i / factor;

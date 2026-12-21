@@ -7,8 +7,12 @@ Status: **M9 complete** — case-first landing + case store, shell/workspace
 polish (2-row topbar, text nav, scoped context menu, host-folder export),
 file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
 `hash_cache`), extra preview viewers (Strings, Image, Archive, Document),
-the Overview dashboard, preview inspector polish (header tag chips, compact
-grouped metadata, resizable meta splitter), and lightweight forensic modules
+the Overview dashboard (activity-based timeline hero, 6 KPI tiles, combined
+file-type donut + size profile, per-volume table, triage chips), preview
+inspector polish (header tag chips, compact grouped metadata, resizable meta
+splitter), SSE indexing progress bars on Landing/workspace, per-source
+removal from a case with a custom confirmation modal (case data only —
+evidence files untouched), and lightweight forensic modules
 (extension mismatch + encryption detection, configurable interesting-file
 rules, Annotations tab (Tags | Notes), Email and browser Web artifact
 lists/viewers, schema v6); plus M4 (native NTFS, FAT12/16/32, exFAT and qcow2
@@ -39,7 +43,7 @@ native VDI/VMDK readers, local axum web server + React).
 | LUKS2 Argon2id KDF, cryptsetup fixture (payload has no fs yet) | **~153 ms** |
 | M4 integration tests (NTFS/FAT/exFAT/qcow2 synthetic fixtures + carver) | **~50 ms** total (5 tests) |
 | M5–M7 integration tests (cases/export/inspector/archive/OOXML) | **~10 ms** total (8 tests) |
-| M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~50 ms** total (8 tests) |
+| M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~50 ms** total (10 tests) |
 | Release binary `forlite` / `forlite-server` | 5.1 MB / 6.8 MB |
 
 Extrapolation for 40–50 GB: ext4 index ≈ 3–10 seconds (I/O bound), raw scan
@@ -120,13 +124,29 @@ factor.
   source/volume summary, stats, LUKS status, tags, analyst notes, timeline
   range, and triage results including mismatch, encrypted and interesting
   files (English headings/labels; JSON keys unchanged)
-- **Overview dashboard (M8)** — `/api/overview` aggregates the case with
-  SQL `GROUP BY` queries (cached in memory and invalidated on source/tag/
-  unlock/triage/note/rules changes): KPI cards, inline SVG timeline activity
-  histogram (allocated vs deleted), top file extensions, size distribution,
-  per-volume table, largest/recent files, tags/triage summaries, locked
-  volumes, and analyst notes. Clicking items opens the preview or jumps to
-  the related tab; empty/indexing/locked states are explicit
+- **Overview dashboard (M8, redesigned)** — `/api/overview` aggregates the
+  case with SQL `GROUP BY` queries (cached in memory and invalidated on
+  source/tag/unlock/triage/note/rules/remove changes): 6 KPI tiles
+  (sources, volumes, entries, files, deleted, size), a full-width
+  activity-timeline hero chart (only populated hour/day/week buckets aligned
+  to the first mtime, idle gaps skipped/merged, last bucket stops at the
+  last activity, stacked allocated vs deleted with changing actual date/hour
+  labels), a combined **File profile** card (file-type donut with legend +
+  compact size histogram), a per-volume table, largest/recently-modified
+  files, tags and analyst-note cards, triage summary pills, and conditional
+  indexing/locked/error banners instead of dedicated cards. Charts use a
+  varied semantic palette (CSS variables) rather than blue bars. Clicking
+  items opens the preview or jumps to the related tab; empty states are
+  explicit.
+- **Indexing progress** — adding/indexing evidence (Landing "Create case"
+  or workspace "Add & index") streams SSE `source` `progress` events and
+  shows a stage label + percentage progress bar; creating a case with a
+  path and adding a source both emit `starting` → `progress` → `ready`/`error`.
+- **Remove evidence source** — each source in the workspace SOURCES sidebar
+  has a remove button guarded by a custom confirmation modal. Removing a
+  source deletes only its case data (source/volume/node rows, tags, notes,
+  hash/artifact caches, FTS rows, and source work cache under the case
+  `.cache` dir); the original evidence file on disk is never touched.
 - **Preview inspector polish (M8)** — tag chips plus inline add-tag input in
   the preview header, compact 3-column grouped metadata (identity/type,
   times, full-width hashes), and a draggable horizontal splitter between
@@ -193,7 +213,9 @@ factor.
   Main, Download), interactive report from JSON, full Overview dashboard,
   Timeline, Artifacts (Email/Web), Annotations (Tags/Notes), CTF Triage with
   Rules modal, raw scan flat table, LUKS unlock form + passphrase on add,
-  SSE auto-refresh, and the SPA embedded in the server binary. All UI copy is English.
+  SSE auto-refresh, indexing progress bars (Landing + workspace), sidebar
+  source removal with a custom confirm modal, and the SPA embedded in the
+  server binary. All UI copy is English.
 
 ### Native reader notes
 
@@ -318,7 +340,8 @@ cargo build --release
 - Endpoints: `/api/cases` (GET list/POST create), `/api/cases/{id}/open`,
   `/api/cases/{id}/close`, `DELETE /api/cases/{id}`; `/api/state` (including
   LUKS metadata/status + `key_in_memory`), `/api/sources` (POST, optional
-  `passphrase`), `/api/unlock` (POST `{volume_id, passphrase}`), `/api/dir`,
+  `passphrase`, SSE progress), `DELETE /api/sources/{id}` (remove source from
+  case only), `/api/unlock` (POST `{volume_id, passphrase}`), `/api/dir`,
   `/api/tree` (all nodes of one volume for the tree UI), `/api/browse`
   (local filesystem path dialog with `writable`), `/api/mkdir` (new folder),
   `/api/content`, `/api/fileinfo`, `/api/hash`, `/api/metadata`,
@@ -380,11 +403,14 @@ DB/WAL, cross-source triage, and md/html/json reports. The M5–M7 tests
 file/folder/overwrite/path-traversal, type/MIME, PNG/JPEG/PDF/OOXML metadata,
 MD5/SHA-256 + `hash_cache`, strings, zip/tar/gz/xz/zstd/tar.gz archives with
 extraction guards, OOXML/legacy documents, and the M8/M9 modules
-(`crates/forcore/tests/m9.rs`, 8 tests): Overview/triage/forensics counts,
+(`crates/forcore/tests/m9.rs`, 10 tests): Overview/triage/forensics counts,
 extension mismatch + encryption detection + interesting rules, analyst notes
 CRUD/search/cascade + artifact cache, EML/MBOX parsing and case scan, Chrome/
-Firefox SQLite/JSON parsing and case scan on a synthetic exFAT image, and
-WAL sidecar recovery from a temp copy. The UI (Overview, Annotations, Rules
+Firefox SQLite/JSON parsing and case scan on a synthetic exFAT image, WAL
+sidecar recovery from a temp copy, remove-source cascading cleanup (FTS,
+tags, notes, artifact cache; other sources + evidence file intact), and
+activity-bucket histogram alignment/skipping/stops-at-last-activity. The UI
+(Overview, Annotations, Rules
 modal, Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build
 and endpoint smoke tests; no headless-browser test is checked into the repo.
 

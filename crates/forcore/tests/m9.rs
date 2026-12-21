@@ -689,3 +689,96 @@ fn m9_web_wal_sidecar_recovered_from_temp_copy() {
         scan.notes
     );
 }
+
+#[test]
+fn m9_remove_source_only_clears_case_data() {
+    let dir = tmpdir("rmsrc");
+    let img_path = dir.join("disk.img");
+    make_exfat_files(
+        &img_path,
+        &[("hello.txt", b"hello world\n"), ("secret.txt", b"top secret\n")],
+    );
+    let case = dir.join("case.db");
+    let mut db = Db::open(&case).unwrap();
+    let s1 = ops::add_source(&mut db, &img_path, &case).unwrap();
+    let s2 = ops::add_source(&mut db, &img_path, &case).unwrap();
+    let vol1 = db.volumes(s1.source_id).unwrap().remove(0);
+    let vol2 = db.volumes(s2.source_id).unwrap().remove(0);
+    let n1 = db.find_path(vol1.id, "/hello.txt").unwrap().unwrap();
+    let n2 = db.find_path(vol2.id, "/hello.txt").unwrap().unwrap();
+    db.add_tag(n1.id, "first-source").unwrap();
+    db.add_note(n1.id, "note on first source").unwrap();
+    db.add_tag(n2.id, "second-source").unwrap();
+    db.add_note(n2.id, "note on second source").unwrap();
+    let sig = db.artifact_sig().unwrap();
+    db.artifact_put("email", &sig, "{\"messages\":[]}").unwrap();
+
+    let removed = ops::remove_source(&db, &case, s1.source_id).unwrap();
+    assert_eq!(removed.source_id, s1.source_id);
+    assert_eq!(removed.volumes, vec![vol1.id]);
+    assert!(db.source_by_id(s1.source_id).unwrap().is_none());
+    assert!(db.volume_by_id(vol1.id).unwrap().is_none());
+    assert!(db.node_by_id(n1.id).unwrap().is_none());
+    assert!(db.all_tags().unwrap().iter().all(|t| t.source_id == s2.source_id));
+    assert!(db.all_notes().unwrap().iter().all(|n| n.source_id == s2.source_id));
+    assert!(db.artifact_get("email", &sig).unwrap().is_none());
+    // FTS row for the deleted node is gone too.
+    let fts_left: i64 = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM node_fts WHERE rowid=?1",
+            rusqlite::params![n1.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_left, 0);
+
+    // Other source remains intact, and the original evidence file is untouched.
+    assert!(db.source_by_id(s2.source_id).unwrap().is_some());
+    assert!(db.volume_by_id(vol2.id).unwrap().is_some());
+    assert!(db.node_by_id(n2.id).unwrap().is_some());
+    assert!(db.find_path(vol2.id, "/secret.txt").unwrap().is_some());
+    assert!(img_path.is_file());
+    assert!(ops::remove_source(&db, &case, 9999).is_err());
+}
+
+#[test]
+fn m9_overview_histogram_uses_activity_buckets_and_stops_at_last_activity() {
+    let dir = tmpdir("hist");
+    let img_path = dir.join("disk.img");
+    make_exfat_files(
+        &img_path,
+        &[
+            ("a.txt", b"a"),
+            ("b.txt", b"b"),
+            ("c.txt", b"c"),
+        ],
+    );
+    let case = dir.join("case.db");
+    let mut db = Db::open(&case).unwrap();
+    ops::add_source(&mut db, &img_path, &case).unwrap();
+
+    let lo = 1_700_000_000i64;
+    let mid = lo + 2 * 3600;
+    let hi = lo + 5 * 3600 + 1200;
+    for (name, ts) in [("a.txt", lo), ("b.txt", mid), ("c.txt", hi)] {
+        db.conn
+            .execute(
+                "UPDATE node SET mtime=?1 WHERE name=?2 AND kind=1",
+                rusqlite::params![ts, name],
+            )
+            .unwrap();
+    }
+    let ov = overview::build(&db, None).unwrap();
+    assert_eq!(ov.timeline_min, Some(lo));
+    assert_eq!(ov.timeline_max, Some(hi));
+    assert_eq!(ov.histogram.len(), 3, "empty gap buckets should be skipped");
+    assert_eq!(ov.histogram[0].start, lo);
+    assert_eq!(ov.histogram[1].start, mid);
+    assert_eq!(ov.histogram.last().unwrap().end, hi, "last bucket stops at last activity");
+    assert!(ov.histogram.iter().all(|b| b.end > b.start));
+    assert_eq!(
+        ov.histogram.iter().map(|b| b.allocated).sum::<i64>(),
+        ov.files
+    );
+}

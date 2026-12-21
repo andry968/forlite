@@ -203,6 +203,38 @@ export function PanelIcon() {
   );
 }
 
+export function ProgressBar({
+  stage,
+  done,
+  total,
+  compact = false,
+}: {
+  stage: string;
+  done: number;
+  total: number;
+  compact?: boolean;
+}) {
+  const pct = total > 0 ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
+  return (
+    <div className={"index-progress" + (compact ? " compact" : "")} role="status" aria-live="polite">
+      <div className="index-progress-head">
+        <span className="index-progress-stage">{stage}</span>
+        <span className="mono index-progress-pct">{pct}%</span>
+      </div>
+      <div
+        className="progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        aria-label={stage}
+      >
+        <div className="progress-fill" style={{ width: `${pct > 0 ? pct : 2}%` }} />
+      </div>
+    </div>
+  );
+}
+
 export function HexDump({ bytes }: { bytes: Uint8Array }) {
   const rows = bytesToHexRows(bytes);
   return (

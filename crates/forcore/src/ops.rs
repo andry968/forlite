@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 
-use crate::db::{Db, NodeRec, SourceRec, VolumeRec};
+use crate::db::{Db, NodeRec, RemoveSourceInfo, SourceRec, VolumeRec};
 use crate::ext4::Ext4;
 use crate::image::Image;
 use crate::index::{index_ext4, index_volume, IndexOpts, IndexStats};
@@ -280,7 +280,7 @@ pub fn add_source_opts_progress(
     opts: &AddOpts,
     progress: &mut dyn FnMut(&str, u64, u64),
 ) -> Result<AddSummary> {
-    progress("opening image", 0, 4);
+    progress("opening image", 0, 100);
     let img = Image::open(image_path)?;
     let mut logs = Vec::new();
     logs.push(format!(
@@ -299,7 +299,7 @@ pub fn add_source_opts_progress(
     )?;
     db.set_source_state(source_id, "indexing", None)?;
 
-    progress("detecting partitions", 1, 4);
+    progress("detecting partitions", 4, 100);
     let parts = partition::detect(&img)?;
     if parts.is_empty() {
         db.set_source_state(source_id, "error", Some("no volumes detected"))?;
@@ -333,11 +333,14 @@ pub fn add_source_opts_progress(
         .context("new source missing from DB")?;
 
     let n_cands = cands.len().max(1) as u64;
+    let step = (84 / n_cands).max(1);
     for (idx, c) in cands.iter().enumerate() {
+        let done_start = 8 + idx as u64 * step;
+        let done_end = (8 + (idx as u64 + 1) * step).min(92);
         progress(
             &format!("indexing volume {} of {}", idx + 1, n_cands),
-            2,
-            3 + n_cands,
+            done_start,
+            100,
         );
         let view = view_for_volume(&img, c.offset, c.length, c.segments.clone());
         let mut info = fsprobe::probe_view(&view, 0)?;
@@ -478,6 +481,11 @@ pub fn add_source_opts_progress(
         let allow_tsk = !is_luks;
         if fs_type == "luks" {
             logs.push("index  : skipped (LUKS locked)".into());
+            progress(
+                &format!("volume {} locked (skipped)", idx + 1),
+                done_end,
+                100,
+            );
             continue;
         }
         match index_fs_view(
@@ -497,19 +505,45 @@ pub fn add_source_opts_progress(
         }
         progress(
             &format!("indexed volume {} of {}", idx + 1, n_cands),
-            3 + idx as u64,
-            3 + n_cands,
+            done_end,
+            100,
         );
     }
 
-    progress("finalizing", 3 + n_cands, 3 + n_cands);
+    progress("finalizing", 96, 100);
     db.set_source_state(source_id, "ready", None)?;
+    progress("ready", 100, 100);
     Ok(AddSummary {
         source_id,
         logs,
         entries: total_entries,
         unlocked,
     })
+}
+
+/// Hapus source dari case (volume, node, tag, note, FTS, cache artefak) tanpa
+/// menyentuh file evidence asli. Raw sparse cache milik source (jika ada) di
+/// dalam direktori cache case ikut dibersihkan.
+pub fn remove_source(db: &Db, case: &Path, source_id: i64) -> Result<RemoveSourceInfo> {
+    let src = db
+        .source_by_id(source_id)?
+        .with_context(|| format!("source #{source_id} not found"))?;
+    let removed = db
+        .delete_source(source_id)?
+        .with_context(|| format!("source #{source_id} not found"))?;
+    if let Some(wp) = src.work_path {
+        let p = PathBuf::from(wp);
+        // Hanya hapus cache turunan di dalam folder cache case; jangan pernah
+        // menghapus path evidence asli.
+        if p.starts_with(cache_root(case)) {
+            match std::fs::remove_file(&p) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Buka `Image` dan buat `View` untuk sebuah volume dari DB.

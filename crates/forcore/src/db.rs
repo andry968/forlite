@@ -256,6 +256,13 @@ pub struct TagView {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct RemoveSourceInfo {
+    pub source_id: i64,
+    pub volumes: Vec<i64>,
+    pub entries: i64,
+}
+
 pub struct Db {
     pub conn: Connection,
 }
@@ -412,6 +419,43 @@ impl Db {
         self.conn
             .execute("DELETE FROM node WHERE volume_id=?1", params![volume_id])?;
         Ok(())
+    }
+
+    /// Hapus satu source beserta seluruh data indeksnya (volume, node, FTS,
+    /// tag/note/hash cache via FK cascade) dari case. File evidence asli tidak
+    /// disentuh. Mengembalikan volume id yang dihapus untuk membersihkan kunci
+    /// LUKS di memori. `None` kalau source tidak ada.
+    pub fn delete_source(&self, source_id: i64) -> Result<Option<RemoveSourceInfo>> {
+        let Some(_src) = self.source_by_id(source_id)? else {
+            return Ok(None);
+        };
+        let volumes = self.volumes(source_id)?;
+        let mut entries = 0i64;
+        let mut volume_ids = Vec::with_capacity(volumes.len());
+        for v in &volumes {
+            entries += self.stats(v.id)?.total;
+            volume_ids.push(v.id);
+        }
+        // FTS5 tidak punya FK cascade; bersihkan baris milik source ini dulu.
+        self.conn.execute(
+            "DELETE FROM node_fts WHERE rowid IN (
+                SELECT n.id FROM node n JOIN volume v ON v.id = n.volume_id
+                WHERE v.source_id = ?1
+            )",
+            params![source_id],
+        )?;
+        let removed = self
+            .conn
+            .execute("DELETE FROM source WHERE id=?1", params![source_id])?;
+        if removed == 0 {
+            return Ok(None);
+        }
+        self.artifact_clear()?;
+        Ok(Some(RemoveSourceInfo {
+            source_id,
+            volumes: volume_ids,
+            entries,
+        }))
     }
 
     pub fn sources(&self) -> Result<Vec<SourceRec>> {

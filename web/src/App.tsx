@@ -46,6 +46,7 @@ import {
   type OpenMenu,
   type TreeBuild,
   type TreeNode,
+  ProgressBar,
 } from "./util";
 
 const TREE_ROW_H = 28;
@@ -142,6 +143,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
 
   const [addPath, setAddPath] = useState("");
   const [adding, setAdding] = useState(false);
+  const [addProgress, setAddProgress] = useState<{ stage: string; done: number; total: number } | null>(null);
+  const [deleteReq, setDeleteReq] = useState<Source | null>(null);
+  const [deletingSource, setDeletingSource] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exportReq, setExportReq] = useState<{ node: Node; volumeId: number } | null>(null);
@@ -217,6 +221,24 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         }
         return;
       }
+      if (data && data.type === "source") {
+        const state = String(data.state ?? "");
+        if (state === "progress") {
+          setAddProgress({
+            stage: String(data.stage ?? "indexing evidence"),
+            done: Number(data.done ?? 0),
+            total: Number(data.total ?? 0),
+          });
+        } else if (state === "starting") {
+          setAddProgress((p) => p ?? { stage: "starting", done: 0, total: 100 });
+        } else if (state === "ready" || state === "error") {
+          setAddProgress(null);
+          void refresh();
+        } else if (state === "removed") {
+          void refresh();
+        }
+        return;
+      }
       void refresh();
     };
     es.addEventListener("change", onChange as EventListener);
@@ -259,7 +281,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     };
   }, [menu]);
 
-  // Ctrl/Cmd+B hides/shows sidebar; Ctrl/Cmd+A selects only the active section.
+  useEffect(() => {
+    if (!deleteReq) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deletingSource) setDeleteReq(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteReq, deletingSource]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -689,6 +718,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     const p = addPath.trim();
     if (!p) return;
     setAdding(true);
+    setAddProgress({ stage: "opening image", done: 0, total: 100 });
     try {
       const body: Record<string, unknown> = { path: p };
       if (addPass) body.passphrase = addPass;
@@ -703,8 +733,33 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
       setAdding(false);
+      setAddProgress(null);
     }
   }, [addPath, addPass, refresh]);
+
+  const deleteSource = useCallback(async () => {
+    const target = deleteReq;
+    if (!target) return;
+    setDeletingSource(true);
+    try {
+      await api(`/api/sources/${target.id}`, { method: "DELETE" });
+      if (sourceId === target.id) {
+        setSelected(null);
+        setContent(null);
+        setPreviewOpen(false);
+        setRawHit(null);
+        setQuery("");
+        setSearchRes(null);
+      }
+      setDeleteReq(null);
+      setOverviewSeq((v) => v + 1);
+      await refresh();
+    } catch (e) {
+      setErr(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setDeletingSource(false);
+    }
+  }, [deleteReq, sourceId, refresh]);
 
   const unlockVolume = useCallback(
     async (volumeId: number) => {
@@ -956,6 +1011,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
                 {adding ? "Indexing…" : "Add & index"}
               </button>
+              {adding && (
+                <ProgressBar
+                  compact
+                  stage={addProgress?.stage ?? "preparing evidence"}
+                  done={addProgress?.done ?? 0}
+                  total={addProgress?.total ?? 100}
+                />
+              )}
             </div>
 
             <div className="side-title sources-title">
@@ -966,24 +1029,34 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               {(st?.sources ?? []).map((s) => {
                 const v = s.volumes[0];
                 return (
-                  <button
-                    key={s.id}
-                    className={"source" + (s.id === sourceId ? " active" : "")}
-                    onClick={() => pickSource(s.id)}
-                    title={s.path}
-                  >
-                    <div className="source-name">
-                      <span className="badge">{s.format}</span>
-                      {s.path.split("/").pop() || s.path}
-                    </div>
-                    <div className="source-meta">
-                      {s.state === "ready" && v
-                        ? `${v.fs_type}${v.label ? " · " + v.label : ""} · ${v.stats.total.toLocaleString()} entries`
-                        : s.state}
-                      {v?.luks_locked ? " · locked" : ""}
-                      {v && v.stats.deleted > 0 ? ` · ${v.stats.deleted} deleted` : ""}
-                    </div>
-                  </button>
+                  <div key={s.id} className="source-row">
+                    <button
+                      className={"source" + (s.id === sourceId ? " active" : "")}
+                      onClick={() => pickSource(s.id)}
+                      title={s.path}
+                    >
+                      <div className="source-name">
+                        <span className="badge">{s.format}</span>
+                        {s.path.split("/").pop() || s.path}
+                      </div>
+                      <div className="source-meta">
+                        {s.state === "ready" && v
+                          ? `${v.fs_type}${v.label ? " · " + v.label : ""} · ${v.stats.total.toLocaleString()} entries`
+                          : s.state}
+                        {v?.luks_locked ? " · locked" : ""}
+                        {v && v.stats.deleted > 0 ? ` · ${v.stats.deleted} deleted` : ""}
+                      </div>
+                    </button>
+                    <button
+                      className="source-del"
+                      aria-label={`Remove ${s.path} from case`}
+                      title="Remove from case (original evidence file is not deleted)"
+                      disabled={adding || deletingSource || s.state === "queued" || s.state === "indexing"}
+                      onClick={() => setDeleteReq(s)}
+                    >
+                      ×
+                    </button>
+                  </div>
                 );
               })}
               {(st?.sources ?? []).length === 0 && (
@@ -1300,6 +1373,45 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
             void doExport(req.node, req.volumeId, dest, false);
           }}
         />
+      )}
+
+      {deleteReq && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !deletingSource) setDeleteReq(null);
+          }}
+        >
+          <div
+            className="modal confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-remove-title"
+            aria-describedby="confirm-remove-desc"
+          >
+            <div className="modal-head">
+              <h3 id="confirm-remove-title">Remove evidence source?</h3>
+            </div>
+            <div className="confirm-body" id="confirm-remove-desc">
+              <p>
+                Remove <b className="mono" title={deleteReq.path}>{deleteReq.path.split("/").pop() || deleteReq.path}</b>{" "}
+                from this case?
+              </p>
+              <p className="muted small">
+                This removes the source and its indexed data (volumes, files, tags, notes and cached
+                artifacts) from the case database. The original evidence file on disk is not touched.
+              </p>
+            </div>
+            <div className="confirm-actions">
+              <button className="btn" onClick={() => setDeleteReq(null)} disabled={deletingSource}>
+                Cancel
+              </button>
+              <button className="btn btn-danger" onClick={() => void deleteSource()} disabled={deletingSource}>
+                {deletingSource ? "Removing…" : "Remove from case"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {menu && (

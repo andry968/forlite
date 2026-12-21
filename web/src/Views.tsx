@@ -1615,9 +1615,40 @@ export function RawHitPreview({
 
 // ---------------- Overview dashboard (M8) ----------------
 
-function fmtRange(a: number | null, b: number | null): string {
-  if (!a || !b) return "—";
-  return `${fmtTime(a)} → ${fmtTime(b)}`;
+const CHART_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+  "var(--chart-7)",
+];
+const SIZE_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--chart-6)",
+];
+
+function activityTick(sec: number, hourly: boolean, daily: boolean) {
+  const d = new Date(sec * 1000);
+  const p = (x: number) => String(x).padStart(2, "0");
+  if (hourly) {
+    return {
+      main: `${p(d.getHours())}:00`,
+      sub: `${p(d.getMonth() + 1)}-${p(d.getDate())}`,
+    };
+  }
+  if (daily) {
+    return { main: `${p(d.getMonth() + 1)}-${p(d.getDate())}`, sub: "" };
+  }
+  return {
+    main: `${String(d.getFullYear()).slice(2)}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
+    sub: "",
+  };
 }
 
 export function OverviewView({
@@ -1660,9 +1691,40 @@ export function OverviewView({
 
   const hist = data.histogram;
   const histMax = Math.max(1, ...hist.map((b) => b.allocated + b.deleted));
-  const extMax = Math.max(1, ...data.extensions.map((e) => e.count));
   const sizeMax = Math.max(1, ...data.sizes.map((s) => s.count));
-  const volMax = Math.max(1, ...data.per_volume.map((v) => v.files + v.deleted));
+  const span = Math.max(0, (data.timeline_max ?? 0) - (data.timeline_min ?? 0));
+  const hourly = span <= 2 * 86400;
+  const daily = span <= 90 * 86400;
+  const labelEvery = Math.max(1, Math.ceil(hist.length / 14));
+
+  const exts = data.extensions;
+  const extTotal = exts.reduce((sum, e) => sum + e.count, 0);
+  const donutR = 44;
+  const donutC = 2 * Math.PI * donutR;
+  let donutAcc = 0;
+  const donutSegs = exts.map((e, i) => {
+    const frac = extTotal > 0 ? e.count / extTotal : 0;
+    const len = frac * donutC;
+    const seg = {
+      ...e,
+      color: CHART_COLORS[i % CHART_COLORS.length],
+      pct: frac * 100,
+      len,
+      offset: donutAcc,
+    };
+    donutAcc += len;
+    return seg;
+  });
+
+  const errorSources = data.source_states.filter((s) => s.state === "error");
+  const triageItems = [
+    { key: "flags", label: "flags", count: data.triage.flags },
+    { key: "suspicious", label: "suspicious", count: data.triage.suspicious },
+    { key: "deleted", label: "deleted", count: data.triage.deleted_files },
+    { key: "mismatch", label: "mismatch", count: data.triage.mismatch },
+    { key: "encrypted", label: "encrypted", count: data.triage.encrypted },
+    { key: "interesting", label: "interesting", count: data.triage.interesting },
+  ];
 
   if (data.sources === 0) {
     return (
@@ -1680,137 +1742,226 @@ export function OverviewView({
       {data.indexing && (
         <div className="overview-banner">Indexing in progress — figures update after it finishes.</div>
       )}
-      {data.entries === 0 && data.locked_volumes > 0 && (
+      {data.locked.length > 0 && (
         <div className="overview-banner warn">
-          All volumes are locked (LUKS). Unlock a volume with its passphrase to index and inspect its contents.
+          <span>
+            <b>{data.locked.length}</b> locked LUKS {data.locked.length === 1 ? "volume" : "volumes"}:{" "}
+            <span className="mono">{data.locked.map((v) => `#${v.volume_id} ${v.fs_type} (src${v.source_id})`).join(", ")}</span>.{" "}
+            {data.entries === 0
+              ? "Unlock with the passphrase to index and inspect the contents."
+              : "Unlock to index their contents."}
+          </span>
           <button className="btn small" onClick={() => onGoto("triage")}>Open Triage</button>
         </div>
       )}
+      {errorSources.length > 0 && (
+        <div className="overview-banner warn">
+          <span>
+            Source indexing error:{" "}
+            {errorSources.map((s) => `${s.path}${s.error ? ` (${s.error})` : ""}`).join("; ")}
+          </span>
+        </div>
+      )}
 
-      <div className="kpi-row">
+      <div className="kpi-row kpi-row-6">
         <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
           <label>Sources</label><b>{data.sources}</b>
         </button>
         <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
           <label>Volumes</label><b>{data.volumes}</b>
         </button>
-        <button className="kpi clickable" onClick={() => onGoto("triage")} title="Locked LUKS volumes">
-          <label>Locked</label><b>{data.locked_volumes}</b>
-        </button>
         <div className="kpi"><label>Entries</label><b>{data.entries.toLocaleString()}</b></div>
         <div className="kpi"><label>Files</label><b>{data.files.toLocaleString()}</b></div>
-        <div className="kpi"><label>Dirs</label><b>{data.dirs.toLocaleString()}</b></div>
         <button className="kpi clickable" onClick={() => onGoto("timeline")} title="Open Timeline">
           <label>Deleted</label><b>{data.deleted.toLocaleString()}</b>
         </button>
-        <div className="kpi"><label>Bytes</label><b>{fmtSize(data.bytes)}</b></div>
-        <button className="kpi clickable" onClick={() => onGoto("annotations", "tags")} title="Open Annotations: Tags">
-          <label>Tags</label><b>{data.tag_count}</b>
-        </button>
-        <button className="kpi clickable" onClick={() => onGoto("annotations", "notes")} title="Open Annotations: Notes">
-          <label>Notes</label><b>{data.note_count}</b>
-        </button>
-        <button className="kpi clickable" onClick={() => onGoto("triage")} title="Open Triage">
-          <label>Flags</label><b>{data.triage.ran ? data.triage.flags : "—"}</b>
-        </button>
-        <div className="kpi wide"><label>Evidence time range</label><b className="range">{fmtRange(data.timeline_min, data.timeline_max)}</b></div>
+        <div className="kpi"><label>Size</label><b>{fmtSize(data.bytes)}</b></div>
       </div>
 
-      <div className="overview-grid">
-        <section className="ov-card">
-          <h3>Timeline activity <span className="muted small">{data.dated_files.toLocaleString()} dated files</span></h3>
-          {hist.length === 0 ? (
-            <div className="muted small pad">No dated files.</div>
-          ) : (
-            <>
-              <svg className="ov-chart" viewBox={`0 0 ${Math.max(300, hist.length * 12)} 120`} preserveAspectRatio="none" role="img" aria-label="Timeline activity histogram">
+      <section className="ov-card ov-hero">
+        <div className="ov-hero-head">
+          <div>
+            <h3>
+              Activity timeline{" "}
+              <span className="muted small">{data.dated_files.toLocaleString()} dated files</span>
+            </h3>
+            <div className="ov-sub muted small">
+              {data.timeline_min && data.timeline_max
+                ? `${fmtTime(data.timeline_min)} → ${fmtTime(data.timeline_max)}`
+                : "No dated files"}{" "}
+              · activity buckets, idle gaps skipped
+            </div>
+          </div>
+          <div className="tl-legend small">
+            <span><i className="tl-swatch alloc" /> allocated</span>
+            <span><i className="tl-swatch del" /> deleted</span>
+          </div>
+        </div>
+        {hist.length === 0 ? (
+          <div className="muted small pad">No dated files.</div>
+        ) : (
+          <div className="tl-chart">
+            <div className="tl-yaxis mono small" aria-hidden="true">
+              <span>{histMax.toLocaleString()}</span>
+              <span>0</span>
+            </div>
+            <div className="tl-scroll">
+              <div
+                className="tl-plot"
+                style={{ gridTemplateColumns: `repeat(${hist.length}, minmax(26px, 1fr))` }}
+                role="img"
+                aria-label="Timeline activity by active bucket"
+              >
                 {hist.map((b, i) => {
-                  const w = Math.max(2, 300 / hist.length - 1);
-                  const ha = (b.allocated / histMax) * 100;
-                  const hd = (b.deleted / histMax) * 100;
-                  const x = i * (300 / hist.length);
+                  const total = b.allocated + b.deleted;
+                  const h = Math.max(2, (total / histMax) * 100);
+                  const tick = activityTick(b.start, hourly, daily);
+                  const show = hist.length <= 16 || i % labelEvery === 0 || i === hist.length - 1;
+                  const rangeEnd = b.end > b.start + 60 ? ` – ${fmtTime(b.end)}` : "";
                   return (
-                    <g key={b.start}>
-                      <rect x={x} y={110 - ha - hd} width={w} height={ha} fill="var(--accent)" opacity="0.85">
-                        <title>{`${fmtTime(b.start)} — ${b.allocated} allocated`}</title>
-                      </rect>
-                      {hd > 0 && (
-                        <rect x={x} y={110 - hd} width={w} height={hd} fill="var(--red)" opacity="0.75">
-                          <title>{`${fmtTime(b.start)} — ${b.deleted} deleted`}</title>
-                        </rect>
-                      )}
-                    </g>
+                    <div
+                      key={b.start}
+                      className="tl-col"
+                      title={`${fmtTime(b.start)}${rangeEnd}: ${b.allocated.toLocaleString()} allocated${b.deleted ? `, ${b.deleted.toLocaleString()} deleted` : ""}`}
+                    >
+                      <div className="tl-bar-area">
+                        <div className="tl-bar" style={{ height: `${h}%` }}>
+                          <div
+                            className="tl-seg alloc"
+                            style={{ height: `${total > 0 ? (b.allocated / total) * 100 : 0}%` }}
+                          />
+                          {b.deleted > 0 && (
+                            <div
+                              className="tl-seg del"
+                              style={{ height: `${total > 0 ? (b.deleted / total) * 100 : 0}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                      <div className={"tl-tick" + (show ? "" : " hide")}>
+                        <span className="tl-tick-main">{tick.main}</span>
+                        {tick.sub && <span className="tl-tick-sub">{tick.sub}</span>}
+                      </div>
+                    </div>
                   );
                 })}
-                <line x1="0" y1="110" x2={Math.max(300, hist.length * 12)} y2="110" stroke="var(--line)" strokeWidth="1" />
-              </svg>
-              <div className="ov-axis muted small">
-                <span>{fmtTime(hist[0]?.start)}</span>
-                <span className="legend"><i className="dot accent" /> allocated <i className="dot red" /> deleted</span>
-                <span>{fmtTime(hist[hist.length - 1]?.end)}</span>
               </div>
-            </>
-          )}
-        </section>
-
-        <section className="ov-card">
-          <h3>File types <span className="muted small">top extensions</span></h3>
-          {data.extensions.length === 0 ? (
-            <div className="muted small pad">No files.</div>
-          ) : (
-            <div className="ov-bars">
-              {data.extensions.map((e) => (
-                <div key={e.name} className="ov-bar-row" title={`${e.name}: ${e.count}`}>
-                  <span className="ov-bar-label mono">{e.name}</span>
-                  <div className="ov-bar-track">
-                    <div className="ov-bar-fill" style={{ width: `${Math.max(2, (e.count / extMax) * 100)}%` }} />
-                  </div>
-                  <span className="ov-bar-val mono">{e.count.toLocaleString()}</span>
-                </div>
-              ))}
             </div>
-          )}
+          </div>
+        )}
+      </section>
+
+      <div className="overview-grid">
+        <section className="ov-card ov-profile">
+          <h3>File profile <span className="muted small">types + sizes</span></h3>
+          <div className="file-profile">
+            <div className="profile-block">
+              <div className="profile-sub">File types</div>
+              {exts.length === 0 ? (
+                <div className="muted small pad">No files.</div>
+              ) : (
+                <div className="donut-layout">
+                  <div className="donut-box">
+                    <svg className="donut" viewBox="0 0 120 120" role="img" aria-label="File types donut chart">
+                      <circle cx="60" cy="60" r={donutR} fill="none" stroke="var(--bg)" strokeWidth="15" />
+                      {donutSegs.map((seg) => (
+                        <circle
+                          key={seg.name}
+                          cx="60"
+                          cy="60"
+                          r={donutR}
+                          fill="none"
+                          stroke={seg.color}
+                          strokeWidth="15"
+                          strokeDasharray={`${seg.len} ${donutC - seg.len}`}
+                          strokeDashoffset={-seg.offset}
+                          transform="rotate(-90 60 60)"
+                        >
+                          <title>{`${seg.name}: ${seg.count.toLocaleString()} files (${seg.pct.toFixed(1)}%)`}</title>
+                        </circle>
+                      ))}
+                    </svg>
+                    <div className="donut-center">
+                      <b>{data.files.toLocaleString()}</b>
+                      <span>files</span>
+                    </div>
+                  </div>
+                  <div className="donut-legend">
+                    {donutSegs.map((seg) => (
+                      <div key={seg.name} className="donut-row" title={`${seg.name}: ${seg.count.toLocaleString()} files`}>
+                        <i style={{ background: seg.color }} />
+                        <span className="mono donut-name">{seg.name}</span>
+                        <span className="muted donut-pct">{seg.pct.toFixed(1)}%</span>
+                        <span className="mono donut-count">{seg.count.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="profile-block">
+              <div className="profile-sub">File sizes</div>
+              {data.sizes.length === 0 ? (
+                <div className="muted small pad">No files.</div>
+              ) : (
+                <div className="size-chart" role="img" aria-label="File size distribution">
+                  {data.sizes.map((s, i) => (
+                    <div key={s.label} className="size-col" title={`${s.label}: ${s.count.toLocaleString()} files (${fmtSize(s.bytes)})`}>
+                      <div className="size-val mono">{s.count > 0 ? s.count.toLocaleString() : ""}</div>
+                      <div className="size-bar-area">
+                        <div
+                          className="size-bar"
+                          style={{
+                            height: `${s.count > 0 ? Math.max(3, (s.count / sizeMax) * 100) : 0}%`,
+                            background: SIZE_COLORS[i % SIZE_COLORS.length],
+                          }}
+                        />
+                      </div>
+                      <div className="size-label muted">{s.label.replace("–", "-")}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </section>
 
-        <section className="ov-card">
-          <h3>File sizes <span className="muted small">files per bucket</span></h3>
-          <svg className="ov-chart" viewBox="0 0 320 130" role="img" aria-label="File size distribution">
-            {data.sizes.map((s, i) => {
-              const h = (s.count / sizeMax) * 90;
-              const w = 40;
-              const x = 10 + i * 50;
-              return (
-                <g key={s.label}>
-                  <rect x={x} y={110 - h} width={w} height={h} fill="var(--accent)" opacity="0.8">
-                    <title>{`${s.label}: ${s.count} files (${fmtSize(s.bytes)})`}</title>
-                  </rect>
-                  <text x={x + w / 2} y={124} textAnchor="middle" fontSize="8" fill="var(--muted)">{s.label.replace("–", "-")}</text>
-                </g>
-              );
-            })}
-            <line x1="0" y1="110" x2="320" y2="110" stroke="var(--line)" strokeWidth="1" />
-          </svg>
-        </section>
-
-        <section className="ov-card">
-          <h3>Per volume <span className="muted small">files + deleted</span></h3>
+        <section className="ov-card ov-vol-card">
+          <h3>Per volume <span className="muted small">{data.per_volume.length}</span></h3>
           {data.per_volume.length === 0 ? (
             <div className="muted small pad">No volumes.</div>
           ) : (
-            <div className="ov-bars">
-              {data.per_volume.map((v) => {
-                const total = Math.max(1, v.files + v.deleted);
-                return (
-                  <div key={v.volume_id} className="ov-bar-row" title={`src${v.source_id}: ${v.source_path}`}>
-                    <span className="ov-bar-label mono">#{v.volume_id} {v.fs_type}{v.luks_locked ? " (locked)" : ""}</span>
-                    <div className="ov-bar-track stacked">
-                      <div className="ov-bar-fill" style={{ width: `${(v.files / volMax) * 100}%` }} />
-                      <div className="ov-bar-fill deleted" style={{ width: `${(v.deleted / volMax) * 100}%` }} />
-                    </div>
-                    <span className="ov-bar-val mono">{fmtSize(v.bytes)} · {v.files.toLocaleString()}{v.deleted ? ` (+${v.deleted})` : ""}</span>
-                  </div>
-                );
-              })}
+            <div className="ov-table-wrap">
+              <table className="tbl ov-vol-tbl">
+                <thead>
+                  <tr>
+                    <th>Volume</th>
+                    <th>FS</th>
+                    <th className="num">Files</th>
+                    <th className="num">Deleted</th>
+                    <th className="num">Size</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.per_volume.map((v) => (
+                    <tr key={v.volume_id} title={`src${v.source_id}: ${v.source_path}`}>
+                      <td className="mono">#{v.volume_id}{v.name || v.label ? ` ${v.name ?? v.label}` : ""}</td>
+                      <td className="mono">{v.fs_type}</td>
+                      <td className="num">{v.files.toLocaleString()}</td>
+                      <td className="num">{v.deleted ? v.deleted.toLocaleString() : "—"}</td>
+                      <td className="num">{fmtSize(v.bytes)}</td>
+                      <td>
+                        {v.luks_locked ? (
+                          <span className="ov-state warn">locked</span>
+                        ) : (
+                          <span className="ov-state ok">ready</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </section>
@@ -1899,13 +2050,18 @@ export function OverviewView({
             </div>
           ) : (
             <>
-              <div className="ov-triage-counts">
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.flags}</b><span>flags</span></button>
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.suspicious}</b><span>suspicious</span></button>
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.mismatch}</b><span>mismatch</span></button>
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.encrypted}</b><span>encrypted</span></button>
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.interesting}</b><span>interesting</span></button>
-                <button className="ov-count" onClick={() => onGoto("triage")}><b>{data.triage.deleted_files}</b><span>deleted</span></button>
+              <div className="ov-triage-chips">
+                {triageItems.map((it) => (
+                  <button
+                    key={it.key}
+                    className={"ov-pill" + (it.count > 0 ? ` tone-${it.key}` : " zero")}
+                    onClick={() => onGoto("triage")}
+                    title={`Open Triage: ${it.label}`}
+                  >
+                    <b>{it.count.toLocaleString()}</b>
+                    <span>{it.label}</span>
+                  </button>
+                ))}
               </div>
               {data.triage.notes.length > 0 && (
                 <div className="triage-notes">
@@ -1959,34 +2115,6 @@ export function OverviewView({
             </div>
           )}
         </section>
-
-        {data.locked.length > 0 && (
-          <section className="ov-card">
-            <h3>Locked volumes</h3>
-            <div className="ov-list">
-              {data.locked.map((v) => (
-                <div key={v.volume_id} className="ov-item static">
-                  <span className="mono small">#{v.volume_id} {v.fs_type} · src{v.source_id}: {v.source_path}</span>
-                  <span className="muted small">needs passphrase</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {data.source_states.length > 0 && (
-          <section className="ov-card">
-            <h3>Indexing status</h3>
-            <div className="ov-list">
-              {data.source_states.map((s) => (
-                <div key={s.id} className="ov-item static">
-                  <span className="mono small path-text" title={s.path}>#{s.id} {s.path}</span>
-                  <span className={"muted small" + (s.state === "error" ? " err" : "")}>{s.state}{s.error ? `: ${s.error}` : ""}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
       </div>
     </div>
   );

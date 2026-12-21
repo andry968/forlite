@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type CaseInfo, type CaseList } from "./api";
+import { api, token, type CaseInfo, type CaseList } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
-import { FolderIcon, fmtDate, fmtSize } from "./util";
+import { FolderIcon, fmtDate, fmtSize, ProgressBar } from "./util";
 
 type View = "home" | "new" | "open";
 
@@ -17,6 +17,33 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
   const [browseOpen, setBrowseOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ stage: string; done: number; total: number } | null>(null);
+
+  // Listen for indexing progress SSE while creating a case with evidence.
+  useEffect(() => {
+    if (!token) return;
+    const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+    const onChange = (ev: MessageEvent) => {
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = JSON.parse(ev.data as string) as Record<string, unknown>;
+      } catch {
+        /* ignore non-JSON events */
+      }
+      if (data && data.type === "source" && data.state === "progress") {
+        setProgress({
+          stage: String(data.stage ?? "indexing evidence"),
+          done: Number(data.done ?? 0),
+          total: Number(data.total ?? 0),
+        });
+      }
+    };
+    es.addEventListener("change", onChange as EventListener);
+    return () => {
+      es.removeEventListener("change", onChange as EventListener);
+      es.close();
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -38,13 +65,16 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
     }
     setCreating(true);
     setError(null);
+    setProgress(path.trim() ? { stage: "starting", done: 0, total: 100 } : null);
     try {
       const body: Record<string, unknown> = { title: title.trim(), path: path.trim() };
       if (passphrase) body.passphrase = passphrase;
       await api("/api/cases", { method: "POST", body: JSON.stringify(body) });
       setPassphrase("");
+      setProgress(null);
       onEnter();
     } catch (e) {
+      setProgress(null);
       setError(String(e).replace(/^Error:\s*/, ""));
     } finally {
       setCreating(false);
@@ -208,6 +238,13 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
                 disabled={creating}
               />
             </label>
+            {creating && path.trim() && (
+              <ProgressBar
+                stage={progress?.stage ?? "preparing evidence"}
+                done={progress?.done ?? 0}
+                total={progress?.total ?? 100}
+              />
+            )}
             <div className="newcase-actions">
               <button className="btn" onClick={() => setView("home")} disabled={creating}>
                 Cancel

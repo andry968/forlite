@@ -171,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/cases/{id}", axum::routing::delete(api_delete_case))
         .route("/api/state", get(api_state))
         .route("/api/sources", post(api_add_source))
+        .route("/api/sources/{id}", axum::routing::delete(api_delete_source))
         .route("/api/dir", get(api_dir))
         .route("/api/tree", get(api_tree))
         .route("/api/browse", get(api_browse))
@@ -324,7 +325,7 @@ async fn api_create_case(
                 json!({"type": "source", "state": "starting", "path": path}).to_string(),
             );
             let _ = events.send(
-                json!({"type": "source", "state": "progress", "stage": "creating case", "done": 0, "total": 4}).to_string(),
+                json!({"type": "source", "state": "progress", "stage": "creating case", "done": 0, "total": 100}).to_string(),
             );
             let opts = ops::AddOpts {
                 passphrase: req.passphrase.filter(|p| !p.is_empty()),
@@ -532,13 +533,26 @@ async fn api_add_source(
         json!({"type": "source", "state": "starting", "path": req.path}).to_string(),
     );
     let events = st.events.clone();
+    let progress_events = st.events.clone();
     let path_for_err = req.path.clone();
     let res = run_case(&st, move |case| -> anyhow::Result<Value> {
         let opts = ops::AddOpts {
             passphrase: req.passphrase.filter(|p| !p.is_empty()),
         };
         let case_path = case.path.clone();
-        let s = ops::add_source_opts(&mut case.db, Path::new(&req.path), &case_path, &opts)?;
+        let mut prog = |stage: &str, done: u64, total: u64| {
+            let _ = progress_events.send(
+                json!({"type": "source", "state": "progress", "stage": stage, "done": done, "total": total})
+                    .to_string(),
+            );
+        };
+        let s = ops::add_source_opts_progress(
+            &mut case.db,
+            Path::new(&req.path),
+            &case_path,
+            &opts,
+            &mut prog,
+        )?;
         for (vid, ctx) in &s.unlocked {
             case.keys.insert(*vid, ctx.clone());
         }
@@ -563,12 +577,38 @@ async fn api_add_source(
         }
         Err(e) => {
             let _ = events.send(
-                json!({"type": "source", "state": "error", "path": path_for_err, "error": e.0.to_string()})
+                json!({"type": "source", "state": "error", "path": path_for_err, "error": format!("{:#}", e.0)})
                     .to_string(),
             );
             Err(e)
         }
     }
+}
+
+async fn api_delete_source(
+    State(st): State<App>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<Value>, ApiErr> {
+    let events = st.events.clone();
+    let res = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let case_path = case.path.clone();
+        let removed = ops::remove_source(&case.db, &case_path, id)?;
+        for vid in &removed.volumes {
+            case.keys.remove(vid);
+        }
+        case.overview_cache = None;
+        case.last_triage = None;
+        Ok(json!({
+            "source_id": removed.source_id,
+            "entries": removed.entries,
+            "volumes": removed.volumes,
+        }))
+    })
+    .await?;
+    let _ = events.send(
+        json!({"type": "source", "state": "removed", "source_id": id}).to_string(),
+    );
+    Ok(Json(res))
 }
 
 async fn api_events(
