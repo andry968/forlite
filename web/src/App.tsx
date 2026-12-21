@@ -125,6 +125,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
   const [overviewSeq, setOverviewSeq] = useState(0);
+  const [ovSource, setOvSource] = useState<number | null>(null);
 
   const [notesSeq, setNotesSeq] = useState(0);
   const [caseNote, setCaseNote] = useState("");
@@ -469,7 +470,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     let cancel = false;
     setOverviewLoading(true);
     setOverviewErr(null);
-    api<Overview>("/api/overview")
+    const url = ovSource == null ? "/api/overview" : `/api/overview?source_id=${ovSource}`;
+    api<Overview>(url)
       .then((r) => {
         if (!cancel) setOverview(r);
       })
@@ -482,7 +484,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     return () => {
       cancel = true;
     };
-  }, [panel, st, overviewSeq]);
+  }, [panel, st, overviewSeq, ovSource]);
+
+  // Drop a stale overview source filter if that source disappeared.
+  useEffect(() => {
+    if (ovSource != null && st && !st.sources.some((s) => s.id === ovSource)) {
+      setOvSource(null);
+    }
+  }, [st, ovSource]);
 
   // Case-level note (stored in the case DB meta table).
   useEffect(() => {
@@ -751,6 +760,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         setQuery("");
         setSearchRes(null);
       }
+      if (ovSource === target.id) setOvSource(null);
       setDeleteReq(null);
       setOverviewSeq((v) => v + 1);
       await refresh();
@@ -759,7 +769,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     } finally {
       setDeletingSource(false);
     }
-  }, [deleteReq, sourceId, refresh]);
+  }, [deleteReq, sourceId, ovSource, refresh]);
 
   const unlockVolume = useCallback(
     async (volumeId: number) => {
@@ -1168,6 +1178,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 data={overview}
                 loading={overviewLoading}
                 error={overviewErr}
+                sources={st?.sources ?? []}
+                sourceFilter={ovSource}
+                onSourceFilter={setOvSource}
                 onOpen={openEntry}
                 onGoto={(p, sub) => {
                   if (p === "annotations" && sub) setAnnKind(sub);

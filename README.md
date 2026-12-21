@@ -7,8 +7,9 @@ Status: **M9 complete** — case-first landing + case store, shell/workspace
 polish (2-row topbar, text nav, scoped context menu, host-folder export),
 file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
 `hash_cache`), extra preview viewers (Strings, Image, Archive, Document),
-the Overview dashboard (activity-based timeline hero, 6 KPI tiles, combined
-file-type donut + size profile, per-volume table, triage chips), preview
+the Overview dashboard (activity-based timeline hero, 6 KPI tiles with an
+all-sources/single-source selector, file-type donut card, per-volume stacked
+chart, triage pills), preview
 inspector polish (header tag chips, compact grouped metadata, resizable meta
 splitter), SSE indexing progress bars on Landing/workspace, per-source
 removal from a case with a custom confirmation modal (case data only —
@@ -43,7 +44,7 @@ native VDI/VMDK readers, local axum web server + React).
 | LUKS2 Argon2id KDF, cryptsetup fixture (payload has no fs yet) | **~153 ms** |
 | M4 integration tests (NTFS/FAT/exFAT/qcow2 synthetic fixtures + carver) | **~50 ms** total (5 tests) |
 | M5–M7 integration tests (cases/export/inspector/archive/OOXML) | **~10 ms** total (8 tests) |
-| M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~50 ms** total (10 tests) |
+| M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~70 ms** total (11 tests) |
 | Release binary `forlite` / `forlite-server` | 5.1 MB / 6.8 MB |
 
 Extrapolation for 40–50 GB: ext4 index ≈ 3–10 seconds (I/O bound), raw scan
@@ -131,13 +132,15 @@ factor.
   activity-timeline hero chart (only populated hour/day/week buckets aligned
   to the first mtime, idle gaps skipped/merged, last bucket stops at the
   last activity, stacked allocated vs deleted with changing actual date/hour
-  labels), a combined **File profile** card (file-type donut with legend +
-  compact size histogram), a per-volume table, largest/recently-modified
-  files, tags and analyst-note cards, triage summary pills, and conditional
-  indexing/locked/error banners instead of dedicated cards. Charts use a
-  varied semantic palette (CSS variables) rather than blue bars. Clicking
-  items opens the preview or jumps to the related tab; empty states are
-  explicit.
+  labels; `/api/overview?source_id=` can scope every stat to one source or
+  combine all). Below it: a **File types** donut card with legend, a
+  **Per volume** stacked bar chart (allocated vs deleted, files/size),
+  largest/recently-modified files, tags and analyst-note cards, and triage
+  summary pills; conditional indexing/locked/error banners replace dedicated
+  cards. A selector right in the **Sources** KPI tile switches between
+  **All sources** and any single source. Charts use a bright varied semantic
+  palette (CSS variables) rather than blue bars. Clicking items opens the
+  preview or jumps to the related tab; empty states are explicit.
 - **Indexing progress** — adding/indexing evidence (Landing "Create case"
   or workspace "Add & index") streams SSE `source` `progress` events and
   shows a stage label + percentage progress bar; creating a case with a
@@ -350,7 +353,8 @@ cargo build --release
   SSE progress), `/api/search`, `/api/search-content`, `/api/timeline`,
   `/api/tags` (GET/POST), `/api/tags/{id}` (DELETE), `/api/grep` (POST),
   `/api/triage` (POST `{source_id?, quick?}`), `/api/report` (GET
-  `?format=md|html|json&quick=&source_id=`), `/api/overview`, `/api/notes`
+  `?format=md|html|json&quick=&source_id=`), `/api/overview` (optional
+  `?source_id=`), `/api/notes`
   (GET `?node_id=&q=` / POST add-or-update), `/api/notes/{id}` (DELETE),
   `/api/rules` (GET/PUT custom interesting-file rules), `/api/case-note`
   (GET/PUT), `/api/artifacts/email`, `/api/artifacts/email/messages`,
@@ -403,13 +407,15 @@ DB/WAL, cross-source triage, and md/html/json reports. The M5–M7 tests
 file/folder/overwrite/path-traversal, type/MIME, PNG/JPEG/PDF/OOXML metadata,
 MD5/SHA-256 + `hash_cache`, strings, zip/tar/gz/xz/zstd/tar.gz archives with
 extraction guards, OOXML/legacy documents, and the M8/M9 modules
-(`crates/forcore/tests/m9.rs`, 10 tests): Overview/triage/forensics counts,
+(`crates/forcore/tests/m9.rs`, 11 tests): Overview/triage/forensics counts,
 extension mismatch + encryption detection + interesting rules, analyst notes
 CRUD/search/cascade + artifact cache, EML/MBOX parsing and case scan, Chrome/
 Firefox SQLite/JSON parsing and case scan on a synthetic exFAT image, WAL
 sidecar recovery from a temp copy, remove-source cascading cleanup (FTS,
-tags, notes, artifact cache; other sources + evidence file intact), and
-activity-bucket histogram alignment/skipping/stops-at-last-activity. The UI
+tags, notes, artifact cache; other sources + evidence file intact),
+activity-bucket histogram alignment/skipping/stops-at-last-activity, and
+single-source overview scoping (counts, timeline, extensions, lists, tags,
+notes). The UI
 (Overview, Annotations, Rules
 modal, Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build
 and endpoint smoke tests; no headless-browser test is checked into the repo.

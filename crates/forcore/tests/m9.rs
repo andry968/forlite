@@ -782,3 +782,95 @@ fn m9_overview_histogram_uses_activity_buckets_and_stops_at_last_activity() {
         ov.files
     );
 }
+
+#[test]
+fn m9_overview_source_filter_scopes_all_stats() {
+    let dir = tmpdir("ovfilter");
+    let img1 = dir.join("one.img");
+    let img2 = dir.join("two.img");
+    make_exfat_files(
+        &img1,
+        &[("alpha.txt", b"aaa"), ("beta.log", b"bbbb")],
+    );
+    make_exfat_files(
+        &img2,
+        &[("gamma.txt", b"ccccc"), ("delta.bin", b"dddddd"), ("eps.bin", b"e")],
+    );
+    let case = dir.join("case.db");
+    let mut db = Db::open(&case).unwrap();
+    let s1 = ops::add_source(&mut db, &img1, &case).unwrap();
+    let s2 = ops::add_source(&mut db, &img2, &case).unwrap();
+
+    let lo = 1_700_000_000i64;
+    let hi1 = lo + 4000;
+    let t2 = lo + 7200;
+    let hi2 = lo + 10 * 3600 + 1200;
+    let set = |db: &Db, pid: i64, name: &str, ts: i64| {
+        let vol = db.volume_by_id(pid).unwrap().unwrap();
+        let node = db.find_path(vol.id, &format!("/{name}")).unwrap().unwrap();
+        db.conn
+            .execute("UPDATE node SET mtime=?1 WHERE id=?2", rusqlite::params![ts, node.id])
+            .unwrap();
+    };
+    let vol_s1 = db.volumes(s1.source_id).unwrap().remove(0);
+    let vol_s2 = db.volumes(s2.source_id).unwrap().remove(0);
+    set(&db, vol_s1.id, "alpha.txt", lo);
+    set(&db, vol_s1.id, "beta.log", hi1);
+    set(&db, vol_s2.id, "gamma.txt", t2);
+    set(&db, vol_s2.id, "delta.bin", t2 + 3600);
+    set(&db, vol_s2.id, "eps.bin", hi2);
+    let alpha = db.find_path(vol_s1.id, "/alpha.txt").unwrap().unwrap();
+    db.add_tag(alpha.id, "src1-tag").unwrap();
+    db.add_note(alpha.id, "src1 note").unwrap();
+
+    let all = overview::build(&db, None).unwrap();
+    assert_eq!(all.sources, 2);
+    assert_eq!(all.files, 5);
+    assert_eq!(all.volumes, 2);
+
+    let only1 = overview::build_for_source(&db, None, Some(s1.source_id)).unwrap();
+    assert_eq!(only1.sources, 1);
+    assert_eq!(only1.volumes, 1);
+    assert_eq!(only1.files, 2);
+    assert_eq!(only1.entries, db.stats(vol_s1.id).unwrap().total);
+    assert!(all.entries > only1.entries);
+    assert_eq!(only1.per_volume.len(), 1);
+    assert_eq!(only1.per_volume[0].source_id, s1.source_id);
+    assert_eq!(only1.timeline_min, Some(lo));
+    assert_eq!(only1.timeline_max, Some(hi1));
+    assert_eq!(only1.histogram.len(), 2);
+    assert_eq!(only1.histogram.last().unwrap().end, hi1);
+    assert_eq!(
+        only1.histogram.iter().map(|b| b.allocated).sum::<i64>(),
+        only1.files
+    );
+    let only1_exts: Vec<(String, i64)> = only1
+        .extensions
+        .iter()
+        .map(|e| (e.name.clone(), e.count))
+        .collect();
+    assert!(only1_exts.contains(&("txt".to_string(), 1)));
+    assert!(only1_exts.contains(&("log".to_string(), 1)));
+    assert!(only1.top_largest.iter().all(|f| f.source_id == s1.source_id));
+    assert!(only1.recent.iter().all(|f| f.source_id == s1.source_id));
+    assert_eq!(only1.tag_count, 1);
+    assert_eq!(only1.note_count, 1);
+    assert_eq!(
+        only1.sizes.iter().map(|b| b.count).sum::<i64>(),
+        only1.files
+    );
+
+    let only2 = overview::build_for_source(&db, None, Some(s2.source_id)).unwrap();
+    assert_eq!(only2.sources, 1);
+    assert_eq!(only2.files, 3);
+    assert_eq!(only2.tag_count, 0);
+    assert_eq!(only2.note_count, 0);
+    let only2_exts: Vec<(String, i64)> = only2
+        .extensions
+        .iter()
+        .map(|e| (e.name.clone(), e.count))
+        .collect();
+    assert!(only2_exts.contains(&("bin".to_string(), 2)));
+    assert!(only2_exts.contains(&("txt".to_string(), 1)));
+    assert!(overview::build_for_source(&db, None, Some(99999)).is_err());
+}

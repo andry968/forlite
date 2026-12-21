@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{now_secs, Db, NoteView};
@@ -138,9 +138,9 @@ pub struct Overview {
     pub triage_report: Option<TriageReport>,
 }
 
-fn file_rows(db: &Db, sql: &str) -> Result<Vec<FileRow>> {
+fn file_rows(db: &Db, sql: &str, params: &[i64]) -> Result<Vec<FileRow>> {
     let mut stmt = db.conn.prepare(sql)?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
         Ok(FileRow {
             node_id: r.get(0)?,
             volume_id: r.get(1)?,
@@ -159,9 +159,36 @@ const FILE_SELECT: &str = "SELECT n.id, n.volume_id, v.source_id, n.path, n.name
      FROM node n JOIN volume v ON v.id = n.volume_id
      WHERE n.kind=1";
 
-/// Hitung statistik overview dari DB (+ hasil triage terakhir bila ada).
+/// Hitung statistik overview seluruh source (+ hasil triage terakhir bila ada).
 pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
-    let sources = db.sources()?;
+    build_filtered(db, triage, None)
+}
+
+/// Hitung statistik overview untuk seluruh case (`source_id = None`) atau
+/// hanya satu source terpilih.
+pub fn build_for_source(
+    db: &Db,
+    triage: Option<&TriageReport>,
+    source_id: Option<i64>,
+) -> Result<Overview> {
+    build_filtered(db, triage, source_id)
+}
+
+fn build_filtered(
+    db: &Db,
+    triage: Option<&TriageReport>,
+    source_filter: Option<i64>,
+) -> Result<Overview> {
+    let all_sources = db.sources()?;
+    if let Some(sid) = source_filter {
+        if !all_sources.iter().any(|s| s.id == sid) {
+            bail!("source #{sid} not found");
+        }
+    }
+    let sources: Vec<_> = all_sources
+        .iter()
+        .filter(|s| source_filter.map_or(true, |sid| s.id == sid))
+        .collect();
     let mut per_volume: Vec<VolumeRow> = Vec::new();
     let mut locked: Vec<VolumeRow> = Vec::new();
     let mut source_states: Vec<SourceState> = Vec::new();
@@ -217,7 +244,17 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
     // pertama, hanya bucket yang benar-benar berisi file yang dikembalikan
     // (celah kosong otomatis dilewati), dan bucket terakhir berhenti tepat di
     // aktivitas terakhir (bukan dibulatkan sampai "sekarang").
-    let (tmin, tmax, dated_files) = db.timeline_range()?;
+    let (tmin, tmax, dated_files): (Option<i64>, Option<i64>, i64) = if let Some(sid) = source_filter {
+        db.conn.query_row(
+            "SELECT MIN(n.mtime), MAX(n.mtime), COUNT(*)
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE n.kind=1 AND n.mtime > 0 AND v.source_id = ?1",
+            [sid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    } else {
+        db.timeline_range()?
+    };
     let mut histogram: Vec<HistBucket> = Vec::new();
     if let (Some(lo), Some(hi)) = (tmin, tmax) {
         let span = (hi - lo).max(1);
@@ -228,13 +265,27 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
         } else {
             7 * 86400
         };
-        let mut stmt = db.conn.prepare(
-            "SELECT ?2 + ((mtime - ?2) / ?1) * ?1 AS b,
-                    SUM(CASE WHEN deleted=0 THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN deleted=1 THEN 1 ELSE 0 END)
-             FROM node WHERE kind=1 AND mtime > 0 GROUP BY b ORDER BY b",
-        )?;
-        let rows = stmt.query_map([bucket, lo], |r| {
+        let (sql, hparams): (&str, Vec<i64>) = if let Some(sid) = source_filter {
+            (
+                "SELECT ?2 + ((n.mtime - ?2) / ?1) * ?1 AS b,
+                        SUM(CASE WHEN n.deleted=0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN n.deleted=1 THEN 1 ELSE 0 END)
+                 FROM node n JOIN volume v ON v.id = n.volume_id
+                 WHERE n.kind=1 AND n.mtime > 0 AND v.source_id = ?3
+                 GROUP BY b ORDER BY b",
+                vec![bucket, lo, sid],
+            )
+        } else {
+            (
+                "SELECT ?2 + ((mtime - ?2) / ?1) * ?1 AS b,
+                        SUM(CASE WHEN deleted=0 THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN deleted=1 THEN 1 ELSE 0 END)
+                 FROM node WHERE kind=1 AND mtime > 0 GROUP BY b ORDER BY b",
+                vec![bucket, lo],
+            )
+        };
+        let mut stmt = db.conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(hparams), |r| {
             let start: i64 = r.get(0)?;
             Ok(HistBucket {
                 start,
@@ -270,10 +321,17 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
     // Distribusi ekstensi: ambil nama file sekali, hitung di memori.
     let mut ext_counts: HashMap<String, i64> = HashMap::new();
     {
-        let mut stmt = db
-            .conn
-            .prepare("SELECT name FROM node WHERE kind=1")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let (sql, eparams): (&str, Vec<i64>) = if let Some(sid) = source_filter {
+            (
+                "SELECT n.name FROM node n JOIN volume v ON v.id = n.volume_id
+                 WHERE n.kind=1 AND v.source_id = ?1",
+                vec![sid],
+            )
+        } else {
+            ("SELECT name FROM node WHERE kind=1", Vec::new())
+        };
+        let mut stmt = db.conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(eparams), |r| r.get::<_, String>(0))?;
         for name in rows {
             let name = name?;
             let ext = match name.rfind('.') {
@@ -306,23 +364,42 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
         });
     }
 
-    // Distribusi ukuran file (6 bucket tetap).
+    // Distribusi ukuran file (6 bucket tetap; ikut filter source).
     let mut sizes: Vec<SizeBucket> = Vec::new();
     {
-        let mut stmt = db.conn.prepare(
-            "SELECT CASE
-                WHEN size < 4096 THEN 0
-                WHEN size < 65536 THEN 1
-                WHEN size < 1048576 THEN 2
-                WHEN size < 16777216 THEN 3
-                WHEN size < 268435456 THEN 4
-                ELSE 5 END AS b,
-               COUNT(*), COALESCE(SUM(size),0)
-             FROM node WHERE kind=1 GROUP BY b ORDER BY b",
-        )?;
+        let (sql, sparams): (&str, Vec<i64>) = if let Some(sid) = source_filter {
+            (
+                "SELECT CASE
+                    WHEN n.size < 4096 THEN 0
+                    WHEN n.size < 65536 THEN 1
+                    WHEN n.size < 1048576 THEN 2
+                    WHEN n.size < 16777216 THEN 3
+                    WHEN n.size < 268435456 THEN 4
+                    ELSE 5 END AS b,
+                   COUNT(*), COALESCE(SUM(n.size),0)
+                 FROM node n JOIN volume v ON v.id = n.volume_id
+                 WHERE n.kind=1 AND v.source_id = ?1
+                 GROUP BY b ORDER BY b",
+                vec![sid],
+            )
+        } else {
+            (
+                "SELECT CASE
+                    WHEN size < 4096 THEN 0
+                    WHEN size < 65536 THEN 1
+                    WHEN size < 1048576 THEN 2
+                    WHEN size < 16777216 THEN 3
+                    WHEN size < 268435456 THEN 4
+                    ELSE 5 END AS b,
+                   COUNT(*), COALESCE(SUM(size),0)
+                 FROM node WHERE kind=1 GROUP BY b ORDER BY b",
+                Vec::new(),
+            )
+        };
+        let mut stmt = db.conn.prepare(sql)?;
         let mut counts = [0i64; 6];
         let mut sums = [0i64; 6];
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(rusqlite::params_from_iter(sparams), |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
         })?;
         for row in rows {
@@ -342,20 +419,30 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
         }
     }
 
+    let (source_clause, fparams): (String, Vec<i64>) = match source_filter {
+        Some(sid) => (" AND v.source_id = ?1".to_string(), vec![sid]),
+        None => (String::new(), Vec::new()),
+    };
     let top_largest = file_rows(
         db,
         &format!(
-            "{FILE_SELECT} AND n.deleted=0 ORDER BY n.size DESC, n.id DESC LIMIT 10"
+            "{FILE_SELECT}{source_clause} AND n.deleted=0 ORDER BY n.size DESC, n.id DESC LIMIT 10"
         ),
+        &fparams,
     )?;
     let recent = file_rows(
         db,
         &format!(
-            "{FILE_SELECT} AND n.mtime > 0 ORDER BY n.mtime DESC, n.id DESC LIMIT 10"
+            "{FILE_SELECT}{source_clause} AND n.mtime > 0 ORDER BY n.mtime DESC, n.id DESC LIMIT 10"
         ),
+        &fparams,
     )?;
 
-    let all_tags = db.all_tags()?;
+    let all_tags: Vec<_> = db
+        .all_tags()?
+        .into_iter()
+        .filter(|t| source_filter.map_or(true, |sid| t.source_id == sid))
+        .collect();
     let tag_count = all_tags.len();
     let mut label_counts: HashMap<String, i64> = HashMap::new();
     for t in &all_tags {
@@ -384,7 +471,11 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
         })
         .collect();
 
-    let notes_all: Vec<NoteView> = db.all_notes()?;
+    let notes_all: Vec<NoteView> = db
+        .all_notes()?
+        .into_iter()
+        .filter(|n| source_filter.map_or(true, |sid| n.source_id == sid))
+        .collect();
     let note_count = notes_all.len();
     let notes: Vec<NoteRow> = notes_all
         .into_iter()
@@ -407,12 +498,13 @@ pub fn build(db: &Db, triage: Option<&TriageReport>) -> Result<Overview> {
     let triage_report = triage.cloned();
     if let Some(tr) = triage {
         triage_summary.ran = true;
-        triage_summary.flags = tr.flags.len();
-        triage_summary.suspicious = tr.suspicious.len();
-        triage_summary.deleted_files = tr.deleted.len();
-        triage_summary.mismatch = tr.mismatch.len();
-        triage_summary.encrypted = tr.encrypted.len();
-        triage_summary.interesting = tr.interesting.len();
+        let by_src = |sid: i64| source_filter.map_or(true, |f| f == sid);
+        triage_summary.flags = tr.flags.iter().filter(|x| by_src(x.source_id)).count();
+        triage_summary.suspicious = tr.suspicious.iter().filter(|x| by_src(x.source_id)).count();
+        triage_summary.deleted_files = tr.deleted.iter().filter(|x| by_src(x.source_id)).count();
+        triage_summary.mismatch = tr.mismatch.iter().filter(|x| by_src(x.source_id)).count();
+        triage_summary.encrypted = tr.encrypted.iter().filter(|x| by_src(x.source_id)).count();
+        triage_summary.interesting = tr.interesting.iter().filter(|x| by_src(x.source_id)).count();
         triage_summary.notes = tr.notes.clone();
     }
 

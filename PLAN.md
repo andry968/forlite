@@ -89,10 +89,12 @@ forensik/CTF:
     (Image, Archive, Document) yang muncul sesuai tipe file. **Tanpa NSRL** dan
     **tanpa SQLite viewer**.
 17. **Overview**: tab di antara Main dan Timeline berisi ringkasan grafis case
-    (6 KPI tile + timeline aktivitas hero + File profile donut/ukuran +
-    tabel per volume + triage pill + daftar penting). Data dari
-    `/api/overview` yang ringan dan di-cache; grafik SVG inline tanpa library
-    chart berat; palet warna bervariasi (bukan semua biru). Disetujui user.
+    (6 KPI tile + timeline aktivitas hero + File types donut + Per volume bar
+    chart + triage pill + daftar penting; tanpa histogram ukuran file). KPI
+    Sources punya pilihan All sources / salah satu source untuk memfilter
+    seluruh overview. Data dari `/api/overview` yang ringan dan di-cache;
+    grafik SVG inline tanpa library chart berat; palet warna bervariasi dan
+    cerah (bukan semua biru/pastel). Disetujui user.
 18. **Urutan roadmap**: **Mx (desktop & UX polish) adalah milestone paling
     akhir**. Milestone M5–M9 lalu M10 (MCP server, opsional) dikerjakan
     berurutan; backlog (format/forensik, artefak opsional, v2) berada di luar
@@ -275,13 +277,13 @@ Tambahan schema (aditif, case lama tetap terbuka; status implementasi):
   export file/folder/overwrite/path traversal, tipe/MIME, metadata
   PNG/JPEG/PDF/OOXML, MD5/SHA-256 + `hash_cache`, strings ASCII/UTF-16,
   arsip zip/tar/gz/xz/zstd/tar.gz + guard, dokumen OOXML + legacy).
-- **Test M8–M9** — `crates/forcore/tests/m9.rs` (10 test: overview/triage/
+- **Test M8–M9** — `crates/forcore/tests/m9.rs` (11 test: overview/triage/
   forensics counts, mismatch/encryption/rules, note CRUD/search/cascade +
   artifact cache, EML/MBOX + scan case, Chrome/Firefox + scan case pada
   fixture exFAT sintetis, WAL sidecar recovery, cache hit paths, remove
   source (cascade + FTS + artifact cache, source lain & file asli aman),
   histogram bucket aktivitas (celah kosong dilewati, berhenti di aktivitas
-  terakhir)).
+  terakhir), filter overview satu source).
 
 ### Kriteria selesai M3 (terpenuhi)
 
@@ -543,28 +545,28 @@ Tab **Overview** di antara Main dan Timeline; data dari `GET /api/overview`
 triage/note/rules/remove). Layout penuh dengan kartu + grafik SVG inline
 (tanpa dependency chart berat):
 
-- **6 KPI tile** saja: Sources, Volumes, Entries, Files, Deleted, Size
-  (Tags/Notes/Flags dihapus karena kartu/daftar di bawah sudah menuju ke sana).
+- **6 KPI tile**: Sources (dengan selector All sources / satu source di dalam
+  tile; pilihan difilter lewat `GET /api/overview?source_id=` untuk seluruh
+  statistik), Volumes, Entries, Files, Deleted, Size (Tags/Notes/Flags
+  dihapus karena kartu/daftar di bawah sudah menuju ke sana).
 - **Activity timeline hero**: grafik lebar penuh; bucket jam/hari/minggu
   diselaraskan dari mtime pertama, hanya bucket berisi file yang dikembalikan
   (celah kosong dilewati, digabung bila >72 bucket aktif), bucket terakhir
   berhenti tepat di aktivitas terakhir (tidak sampai "sekarang"); stacked
   allocated (teal) vs deleted (rose); label sumbu berubah sesuai skala
   (jam atau tanggal aktual); scroll horizontal bila padat.
-- **File profile** (satu kartu gabungan): donut tipe file (top 8 ekstensi +
-  "other") dengan legend persen/jumlah + histogram distribusi ukuran
-  (<4 KB, 4–64 KB, 64 KB–1 MB, 1–16 MB, 16–256 MB, >256 MB) berwarna
-  berbeda per bucket.
-- **Per volume**: tabel ringkas (volume, FS, files, deleted, size, status).
-- **Triage summary**: pill/chip berwarna per kategori (flags, suspicious,
-  deleted, mismatch, encrypted, interesting) + catatan singkat.
+- **File types** (kartu sendiri): donut tipe file (top 8 ekstensi + "other")
+  dengan legend persen/jumlah. Histogram ukuran file dihapus dari UI.
+- **Per volume**: chart bar horizontal stacked allocated vs deleted per
+  volume (label volume/FS, ukuran file + jumlah files/deleted).
+- **Triage summary**: pill/chip berwarna cerah per kategori (flags,
+  suspicious, deleted, mismatch, encrypted, interesting) + catatan singkat.
 - **Daftar penting (clickable)**: file terbesar top 10, file terbaru
   (modified), tags (label + terbaru), analyst notes.
 - **Banner kondisional**: indexing berjalan, volume LUKS terkunci, source
   error — hanya muncul saat relevan (bukan kartu terpisah).
-- **Palet**: CSS variable `--chart-1..7`, `--chart-alloc` (teal),
-  `--chart-del` (rose) — tidak lagi biru monoton; pill triage punya warna
-  semantik.
+- **Palet**: CSS variable cerah `--chart-1..7`, `--chart-alloc` (teal 500),
+  `--chart-del` (rose 500) — bervariasi, tidak biru monoton dan tidak pastel.
 - **Interaksi**: klik KPI/kartu/daftar mengarah ke tab terkait (Timeline/
   Triage/Annotations) atau membuka preview kanan tanpa kehilangan tab; empty
   state jelas (belum ada source / semua volume terkunci / indexing).
@@ -831,9 +833,11 @@ Rincian desain di 6.9. Scope inti:
 
 - [x] Overview redesign: 6 KPI tile, activity timeline hero (bucket aktif
       diselaraskan dari mtime pertama, celah kosong dilewati, bucket terakhir
-      berhenti di aktivitas terakhir, label jam/tanggal aktual), File profile
-      gabungan (donut tipe + histogram ukuran), tabel per volume, pill triage,
-      banner kondisional, palet non-biru (`--chart-1..7`).
+      berhenti di aktivitas terakhir, label jam/tanggal aktual), File types
+      donut card terpisah (tanpa file sizes), Per volume chart bar
+      allocated/deleted, pill triage, banner kondisional, palet cerah
+      non-biru (`--chart-1..7`), selector All/single source di KPI Sources
+      (`/api/overview?source_id=`).
 - [x] Progress bar indexing berbasis SSE di Landing (Create case) dan sidebar
       workspace (Add & index); `api_add_source` memakai
       `add_source_opts_progress`, skala progress 0–100.
@@ -924,17 +928,20 @@ Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
     OOXML docx/xlsx/pptx + legacy. Case API server/switch kunci LUKS dan
     interaksi UI (context menu/scoped select) belum punya test otomatis; UI
     juga belum diuji lewat headless Chrome pada perubahan ini.
-  - `crates/forcore/tests/m9.rs` — 10 test untuk M8/M9 + polish pasca-M9:
+  - `crates/forcore/tests/m9.rs` — 11 test untuk M8/M9 + polish pasca-M9:
     agregasi overview + triage counts, forensics mismatch/encryption/rules,
     note CRUD/search/cascade, artifact cache (hit path + clear), parser
     EML/MBOX + tab data, scan email dari fixture exFAT sintetis, parser
     Chrome/Firefox SQLite/JSON + scan case, recovery WAL sidecar lewat
     salinan temp, `ops::remove_source` (row source/volume/node/tag/note/FTS
-    dan artifact cache terhapus; source lain + file evidence asli utuh), dan
+    dan artifact cache terhapus; source lain + file evidence asli utuh),
     histogram aktivitas (bucket selaras mtime pertama, celah kosong dilewati,
-    bucket terakhir berhenti di aktivitas terakhir). UI M8/M9 + redesign
-    overview/progress/modal diverifikasi lewat `npm run build` (tsc) + smoke
-    test endpoint server; belum ada test browser headless di repo.
+    bucket terakhir berhenti di aktivitas terakhir), dan
+    `overview::build_for_source` (statistik, timeline, ekstensi, daftar,
+    tag/note terfilter satu source + error untuk source tak dikenal). UI
+    M8/M9 + redesign overview/progress/modal diverifikasi lewat
+    `npm run build` (tsc) + smoke test endpoint server; belum ada test
+    browser headless di repo.
 - Verifikasi manual dengan image buatan `cryptsetup` (LUKS1 PBKDF2, LUKS2
   PBKDF2, LUKS2 Argon2id, payload ext4 dienkripsi Python `cryptography` XTS)
   dan UI lewat headless Chrome/CDP di `/tmp/fortest` (tidak masuk repo).

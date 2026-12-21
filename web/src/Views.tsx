@@ -16,6 +16,7 @@ import {
   type Note,
   type Overview,
   type RawSlice,
+  type Source,
   type Tag,
   type TimelineEvent,
   type TriageReport,
@@ -1624,14 +1625,6 @@ const CHART_COLORS = [
   "var(--chart-6)",
   "var(--chart-7)",
 ];
-const SIZE_COLORS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--chart-4)",
-  "var(--chart-5)",
-  "var(--chart-6)",
-];
 
 function activityTick(sec: number, hourly: boolean, daily: boolean) {
   const d = new Date(sec * 1000);
@@ -1655,6 +1648,9 @@ export function OverviewView({
   data,
   loading,
   error,
+  sources,
+  sourceFilter,
+  onSourceFilter,
   onOpen,
   onGoto,
   openMenu,
@@ -1662,6 +1658,9 @@ export function OverviewView({
   data: Overview | null;
   loading: boolean;
   error: string | null;
+  sources: Source[];
+  sourceFilter: number | null;
+  onSourceFilter: (id: number | null) => void;
   onOpen: (n: Node) => void;
   onGoto: (
     p: "main" | "timeline" | "artifacts" | "annotations" | "triage" | "report",
@@ -1691,7 +1690,7 @@ export function OverviewView({
 
   const hist = data.histogram;
   const histMax = Math.max(1, ...hist.map((b) => b.allocated + b.deleted));
-  const sizeMax = Math.max(1, ...data.sizes.map((s) => s.count));
+  const volMax = Math.max(1, ...data.per_volume.map((v) => v.files + v.deleted));
   const span = Math.max(0, (data.timeline_max ?? 0) - (data.timeline_min ?? 0));
   const hourly = span <= 2 * 86400;
   const daily = span <= 90 * 86400;
@@ -1764,9 +1763,32 @@ export function OverviewView({
       )}
 
       <div className="kpi-row kpi-row-6">
-        <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
-          <label>Sources</label><b>{data.sources}</b>
-        </button>
+        <div className="kpi kpi-sources" title="Choose all sources or one source">
+          <label>Sources</label>
+          <div className="kpi-source-row">
+            <b>{data.sources}</b>
+            <select
+              className="kpi-source-select"
+              aria-label="Overview source filter"
+              title={
+                sourceFilter == null
+                  ? "Showing all sources"
+                  : `Showing only ${sources.find((s) => s.id === sourceFilter)?.path ?? `source #${sourceFilter}`}`
+              }
+              value={sourceFilter ?? "all"}
+              onChange={(e) =>
+                onSourceFilter(e.target.value === "all" ? null : Number(e.target.value))
+              }
+            >
+              <option value="all">All sources</option>
+              {sources.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.path.split("/").pop() || s.path} (#{s.id})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
         <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
           <label>Volumes</label><b>{data.volumes}</b>
         </button>
@@ -1852,116 +1874,90 @@ export function OverviewView({
       </section>
 
       <div className="overview-grid">
-        <section className="ov-card ov-profile">
-          <h3>File profile <span className="muted small">types + sizes</span></h3>
-          <div className="file-profile">
-            <div className="profile-block">
-              <div className="profile-sub">File types</div>
-              {exts.length === 0 ? (
-                <div className="muted small pad">No files.</div>
-              ) : (
-                <div className="donut-layout">
-                  <div className="donut-box">
-                    <svg className="donut" viewBox="0 0 120 120" role="img" aria-label="File types donut chart">
-                      <circle cx="60" cy="60" r={donutR} fill="none" stroke="var(--bg)" strokeWidth="15" />
-                      {donutSegs.map((seg) => (
-                        <circle
-                          key={seg.name}
-                          cx="60"
-                          cy="60"
-                          r={donutR}
-                          fill="none"
-                          stroke={seg.color}
-                          strokeWidth="15"
-                          strokeDasharray={`${seg.len} ${donutC - seg.len}`}
-                          strokeDashoffset={-seg.offset}
-                          transform="rotate(-90 60 60)"
-                        >
-                          <title>{`${seg.name}: ${seg.count.toLocaleString()} files (${seg.pct.toFixed(1)}%)`}</title>
-                        </circle>
-                      ))}
-                    </svg>
-                    <div className="donut-center">
-                      <b>{data.files.toLocaleString()}</b>
-                      <span>files</span>
-                    </div>
-                  </div>
-                  <div className="donut-legend">
-                    {donutSegs.map((seg) => (
-                      <div key={seg.name} className="donut-row" title={`${seg.name}: ${seg.count.toLocaleString()} files`}>
-                        <i style={{ background: seg.color }} />
-                        <span className="mono donut-name">{seg.name}</span>
-                        <span className="muted donut-pct">{seg.pct.toFixed(1)}%</span>
-                        <span className="mono donut-count">{seg.count.toLocaleString()}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="profile-block">
-              <div className="profile-sub">File sizes</div>
-              {data.sizes.length === 0 ? (
-                <div className="muted small pad">No files.</div>
-              ) : (
-                <div className="size-chart" role="img" aria-label="File size distribution">
-                  {data.sizes.map((s, i) => (
-                    <div key={s.label} className="size-col" title={`${s.label}: ${s.count.toLocaleString()} files (${fmtSize(s.bytes)})`}>
-                      <div className="size-val mono">{s.count > 0 ? s.count.toLocaleString() : ""}</div>
-                      <div className="size-bar-area">
-                        <div
-                          className="size-bar"
-                          style={{
-                            height: `${s.count > 0 ? Math.max(3, (s.count / sizeMax) * 100) : 0}%`,
-                            background: SIZE_COLORS[i % SIZE_COLORS.length],
-                          }}
-                        />
-                      </div>
-                      <div className="size-label muted">{s.label.replace("–", "-")}</div>
-                    </div>
+        <section className="ov-card">
+          <h3>File types <span className="muted small">top extensions</span></h3>
+          {exts.length === 0 ? (
+            <div className="muted small pad">No files.</div>
+          ) : (
+            <div className="donut-layout">
+              <div className="donut-box">
+                <svg className="donut" viewBox="0 0 120 120" role="img" aria-label="File types donut chart">
+                  <circle cx="60" cy="60" r={donutR} fill="none" stroke="var(--bg)" strokeWidth="15" />
+                  {donutSegs.map((seg) => (
+                    <circle
+                      key={seg.name}
+                      cx="60"
+                      cy="60"
+                      r={donutR}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="15"
+                      strokeDasharray={`${seg.len} ${donutC - seg.len}`}
+                      strokeDashoffset={-seg.offset}
+                      transform="rotate(-90 60 60)"
+                    >
+                      <title>{`${seg.name}: ${seg.count.toLocaleString()} files (${seg.pct.toFixed(1)}%)`}</title>
+                    </circle>
                   ))}
+                </svg>
+                <div className="donut-center">
+                  <b>{data.files.toLocaleString()}</b>
+                  <span>files</span>
                 </div>
-              )}
+              </div>
+              <div className="donut-legend">
+                {donutSegs.map((seg) => (
+                  <div key={seg.name} className="donut-row" title={`${seg.name}: ${seg.count.toLocaleString()} files`}>
+                    <i style={{ background: seg.color }} />
+                    <span className="mono donut-name">{seg.name}</span>
+                    <span className="muted donut-pct">{seg.pct.toFixed(1)}%</span>
+                    <span className="mono donut-count">{seg.count.toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </section>
 
-        <section className="ov-card ov-vol-card">
-          <h3>Per volume <span className="muted small">{data.per_volume.length}</span></h3>
+        <section className="ov-card">
+          <h3>
+            Per volume <span className="muted small">files + deleted</span>
+            <span className="ov-mini-legend small">
+              <span><i className="tl-swatch alloc" /> allocated</span>
+              <span><i className="tl-swatch del" /> deleted</span>
+            </span>
+          </h3>
           {data.per_volume.length === 0 ? (
             <div className="muted small pad">No volumes.</div>
           ) : (
-            <div className="ov-table-wrap">
-              <table className="tbl ov-vol-tbl">
-                <thead>
-                  <tr>
-                    <th>Volume</th>
-                    <th>FS</th>
-                    <th className="num">Files</th>
-                    <th className="num">Deleted</th>
-                    <th className="num">Size</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.per_volume.map((v) => (
-                    <tr key={v.volume_id} title={`src${v.source_id}: ${v.source_path}`}>
-                      <td className="mono">#{v.volume_id}{v.name || v.label ? ` ${v.name ?? v.label}` : ""}</td>
-                      <td className="mono">{v.fs_type}</td>
-                      <td className="num">{v.files.toLocaleString()}</td>
-                      <td className="num">{v.deleted ? v.deleted.toLocaleString() : "—"}</td>
-                      <td className="num">{fmtSize(v.bytes)}</td>
-                      <td>
-                        {v.luks_locked ? (
-                          <span className="ov-state warn">locked</span>
-                        ) : (
-                          <span className="ov-state ok">ready</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="ov-bars">
+              {data.per_volume.map((v) => (
+                <div
+                  key={v.volume_id}
+                  className="ov-bar-row"
+                  title={`src${v.source_id}: ${v.source_path}${v.luks_locked ? " (LUKS locked)" : ""}`}
+                >
+                  <span className="ov-bar-label mono">
+                    #{v.volume_id} {v.fs_type}{v.luks_locked ? " (locked)" : ""}
+                  </span>
+                  <div className="ov-bar-track stacked">
+                    <div
+                      className="ov-bar-fill"
+                      style={{ width: `${(v.files / volMax) * 100}%` }}
+                    />
+                    {v.deleted > 0 && (
+                      <div
+                        className="ov-bar-fill deleted"
+                        style={{ width: `${(v.deleted / volMax) * 100}%` }}
+                      />
+                    )}
+                  </div>
+                  <span className="ov-bar-val mono">
+                    {fmtSize(v.bytes)} · {v.files.toLocaleString()}
+                    {v.deleted ? ` (+${v.deleted})` : ""}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </section>

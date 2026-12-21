@@ -71,8 +71,9 @@ struct ActiveCase {
     /// LUKS keys per volume, memory only (lost when the case closes or the
     /// server stops).
     keys: HashMap<i64, Arc<CryptCtx>>,
-    /// Cached `/api/overview` payload; cleared on any case mutation.
-    overview_cache: Option<Value>,
+    /// Cached `/api/overview` payload (filter source + value); cleared on any
+    /// case mutation.
+    overview_cache: Option<(Option<i64>, Value)>,
     /// Last triage report run in this case (shown by Overview / Report).
     last_triage: Option<triage::TriageReport>,
 }
@@ -1887,14 +1888,25 @@ async fn api_report(
 
 // ---------------- M8 Overview ----------------
 
-async fn api_overview(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+#[derive(Deserialize)]
+struct OverviewQuery {
+    source_id: Option<i64>,
+}
+
+async fn api_overview(
+    State(st): State<App>,
+    Query(q): Query<OverviewQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let source_id = q.source_id;
     let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        if let Some(cached) = &case.overview_cache {
-            return Ok(cached.clone());
+        if let Some((cached_key, cached)) = &case.overview_cache {
+            if *cached_key == source_id {
+                return Ok(cached.clone());
+            }
         }
-        let ov = overview::build(&case.db, case.last_triage.as_ref())?;
+        let ov = overview::build_for_source(&case.db, case.last_triage.as_ref(), source_id)?;
         let v = serde_json::to_value(&ov)?;
-        case.overview_cache = Some(v.clone());
+        case.overview_cache = Some((source_id, v.clone()));
         Ok(v)
     })
     .await?;
