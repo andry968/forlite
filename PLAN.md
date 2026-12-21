@@ -68,17 +68,19 @@ forensik/CTF:
     Close case kembali ke landing. Referensi tata letak: `evtx_workbench`.
 13. **Shell UI**: baris paling atas hanya `Forlite · <nama case> · v1.0`.
     Baris kedua: navigasi teks rata kiri (tanpa background button)
-    `Main | Overview | Timeline | Artifacts | Tags | Triage | Report`
-    (`Artifacts` ditambahkan M9 untuk daftar email/web), dan search bar rata
-    kanan. **Grep tidak lagi jadi tab utama**: karena `Search` (indeks) dan
-    `Grep` (scan byte mentah) beda fungsi, raw scan dipertahankan sebagai aksi
-    sekunder "Raw scan" di search bar + CLI `forlite grep`. Toggle sidebar kiri
+    `Main | Overview | Timeline | Artifacts | Annotations | Triage | Report`
+    (`Artifacts` ditambahkan M9 untuk daftar email/web; tab `Annotations`
+    berisi sub-tab `Tags | Notes`), dan search bar rata kanan. **Grep tidak
+    lagi jadi tab utama**: karena `Search` (indeks) dan `Grep` (scan byte
+    mentah) beda fungsi, raw scan dipertahankan sebagai aksi sekunder "Raw
+    scan" di search bar + CLI `forlite grep`. Toggle sidebar kiri
     menjadi handle `>` yang menonjol di tepi kanan-tengah sidebar (saat
     tersembunyi tersisa handle `<`).
 14. **Search**: tiga mode saling eksklusif `File | Content | All` (radio,
     bukan checkbox lepas), default **File**; `All` = nama file + isi (FTS5),
     case-wide lintas source (sesuai keputusan user).
-15. **Panel persisten**: klik entri di Timeline, Triage, Tags, Report, hasil
+15. **Panel persisten**: klik entri di Timeline, Triage, Annotations (Tags/
+    Notes), Report, hasil
     pencarian, atau hasil raw scan hanya membuka preview di panel kanan; panel
     kiri dan tab aktif **tidak berubah** (tidak redirect/reveal ke tree). Tree
     hanya berubah saat user berada di Main dan mengklik file/folder.
@@ -96,8 +98,8 @@ forensik/CTF:
 19. **Context menu klik kanan custom**: menu dasar ada **Copy** dan **Select
     all**; select all **hanya berlaku di section tempat klik kanan** (scope
     terisolasi: info file, tree, Text, Hex, Metadata, Strings, tabel Timeline/
-    Triage/Tags, hasil search/raw scan) — tidak pernah menyeleksi seluruh
-    halaman/lintas section. Timeline/Triage/Tags/raw scan punya item **See in
+    Annotations (Tags/Notes), hasil search/raw scan) — tidak pernah menyeleksi seluruh
+    halaman/lintas section. Timeline/Triage/Annotations/Tags/raw scan punya item **See in
     Main** (pindah ke Main dan reveal node di tree; raw scan hanya bila hit
     bisa dipetakan ke node). Di Main: file punya **Download file**, folder
     punya **Download folder**; tujuan dipilih lewat dialog tree folder
@@ -228,7 +230,8 @@ Tambahan schema (aditif, case lama tetap terbuka; status implementasi):
   TSK non-raw, server axum + token, SPA React tertanam, API browse/content/
   search/grep/SSE.
 - **M2** (`6f6a997`) — reader native ext4/squashfs/cpio + LVM2 lewat `View`,
-  FTS5 isi file lintas source, timeline, tag, API + UI panel Timeline/Tags.
+  FTS5 isi file lintas source, timeline, tag, API + UI panel Timeline/Tags
+  (kini di Annotations > Tags).
 - **M3** — LUKS1/LUKS2 unlock (PBKDF2/Argon2, AES-XTS/CBC-ESSIV) dengan
   kunci hanya di memori, unlock/index/FTS/baca, triage CTF lintas source
   (flag/nama/file terhapus/scan byte logical), report Markdown/HTML/JSON,
@@ -260,7 +263,8 @@ Tambahan schema (aditif, case lama tetap terbuka; status implementasi):
 - **M9** — extension mismatch + deteksi enkripsi + interesting-file rules
   (modal Rules di Triage, custom rules di `meta`, opsional `FORLITE_RULES`),
   catatan analis per-node (schema v6 `note`, editor preview, search) + case
-  note (`meta`), dock sidebar ANALYSIS, tab **Artifacts** (`Email | Web`);
+  note (`meta`), tab **Annotations** (`Tags | Notes`, case note di Notes),
+  dock sidebar **NOTES**, tab **Artifacts** (`Email | Web`);
   parser EML/MBOX + tab preview Email, parser Chrome/Firefox (History/
   Downloads/Bookmarks/Search) via salinan temp + WAL/SHM, cache
   `artifact_cache`; findings mismatch/encrypted/interesting/notes ikut
@@ -396,7 +400,7 @@ Rencana rinci M3 ada di bagian 6. Selesai kalau:
 
 - Baris 1 topbar: `[logo] Forlite · <nama case> · v1.0` (versi aplikasi).
 - Baris 2: kiri nav teks polos (bukan tombol ber-background):
-  `Main | Overview | Timeline | Artifacts | Tags | Triage | Report`; kanan
+  `Main | Overview | Timeline | Artifacts | Annotations | Triage | Report`; kanan
   search bar. Overview sudah berupa dashboard penuh (M8) dan Artifacts
   ditambahkan di M9 (`Email | Web`).
 - **Search vs Raw scan** (jawaban pertanyaan bloat): `Search` bekerja di data
@@ -414,7 +418,7 @@ Rencana rinci M3 ada di bagian 6. Selesai kalau:
 - Search bar: radio tunggal `File | Content | All`, default `File`; `File` =
   `/api/search` nama/path, `Content` = `/api/search-content` (FTS5), `All` =
   gabungan nama + isi (dedupe node); scope selalu lintas source dalam case.
-- `panel` untuk Main/Timeline/Tags/Triage/Report/Overview/raw scan dipisah
+- `panel` untuk Main/Timeline/Artifacts/Annotations/Triage/Report/Overview/raw scan dipisah
   dari `selected` + `previewOpen`. `openEntry` **tidak** lagi
   `setPanel("browse")` dan tidak set `revealId`; preview memuat node
   berdasarkan `volume_id` node itu (boleh beda dari source aktif) tanpa
@@ -432,12 +436,12 @@ Rencana rinci M3 ada di bagian 6. Selesai kalau:
   - Item dasar di semua section: **Copy** (menyalin teks terseleksi, atau
     value/baris target bila tidak ada seleksi) dan **Select all**.
   - **Select all scoped**: setiap section dibungkus scope sendiri (info file,
-    tree Main, view Text, Hex, Metadata, Strings, tabel Timeline/Triage/Tags,
+    tree Main, view Text, Hex, Metadata, Strings, tabel Timeline/Annotations/Triage,
     hasil search/raw scan, report). Select all hanya menyeleksi teks/baris di
     scope terakhir yang diklik kanan; Ctrl/Cmd+A juga diarahkan ke scope aktif
     tersebut, tidak pernah ke seluruh halaman. Info file hanya terpilih di
     scope info file; tree hanya di scope tree.
-  - Item kontekstual baris **Timeline / Triage / Tags / raw scan**: **See in
+  - Item kontekstual baris **Timeline / Triage / Annotations / raw scan**: **See in
     Main** -> pindah ke tab Main, ganti source ke node, expand ancestor di
     tree dan scroll/reveal file + buka preview. Untuk raw scan hanya aktif bila
     hit bisa dipetakan ke node (mis. berada di dalam rentang file); selain itu
@@ -457,7 +461,7 @@ Rencana rinci M3 ada di bagian 6. Selesai kalau:
   (bagian source/volume, tag, flag/temuan triage, timeline) sehingga item yang
   bisa dibuka (path/node) bisa diklik -> preview kanan. Tombol generate +
   unduh format Markdown/HTML/JSON tetap ada.
-- Tags/Search: klik hasil -> preview kanan, panel tetap (konsisten dengan
+- Annotations (Tags) / Search: klik hasil -> preview kanan, panel tetap (konsisten dengan
   timeline/triage/raw scan).
 
 **File yang disentuh (perkiraan):** `web/src/App.tsx` (pecah komponen bila
@@ -548,7 +552,7 @@ berat):
   (modified), tag terbaru/per label, ringkasan triage (flag/suspicious/deleted
   + catatan), volume terkunci yang butuh unlock.
 - **Interaksi**: klik kartu/grafik/daftar mengarah ke tab terkait (Timeline/
-  Triage/Tags) atau membuka preview kanan tanpa kehilangan tab; empty
+  Triage/Annotations) atau membuka preview kanan tanpa kehilangan tab; empty
   state jelas (belum ada source / semua volume terkunci / indexing).
 - **Performa**: agregasi SQL (`GROUP BY` ekstensi dari nama file, bucket
   mtime, ukuran) + index tambahan bila perlu; cache hasil; hindari query per
@@ -595,9 +599,21 @@ komponen preview + CSS + localStorage.
 Catatan implementasi: tabel `note` + `artifact_cache` (schema v6), meta
 `case_note` + `interesting_rules`, endpoint `/api/notes`, `/api/case-note`,
 `/api/rules`, `/api/artifacts/email`, `/api/artifacts/email/messages`,
-`/api/artifacts/web`; modul `forensics.rs`, `email.rs`, `web.rs`; UI dock
-ANALYSIS, tab Artifacts, modal Rules, tab preview Email. Registry hive tetap
-kandidat backlog (tidak dikerjakan di M9).
+`/api/artifacts/web`; modul `forensics.rs`, `email.rs`, `web.rs`; UI tab
+**Annotations** (`Tags | Notes`), dock **NOTES**, tab Artifacts, modal Rules,
+tab preview Email. Registry hive tetap kandidat backlog (tidak dikerjakan di
+M9).
+
+Revisi pasca-implementasi (keputusan user): sidebar dock diganti nama dari
+`ANALYSIS` menjadi `NOTES` agar tidak bentrok dengan istilah analisis lain;
+tab `Tags` diganti menjadi `Annotations` dengan sub-tab `Tags | Notes`
+(konsisten dengan `Artifacts > Email | Web`). `Notes` berisi daftar catatan
+lintas file (urut `updated_at`, search `?q=`, klik baris membuka preview,
+hapus, konteks menu) dan editor **case note**; dock `NOTES` hanya menampilkan
+pratinjau case note read-only + link ke `Annotations > Notes` supaya tidak ada
+dua editor aktif. Overview KPI Tags/Notes dan daftar catatan melakukan
+deep-link ke sub-tab terkait; sub-tab terakhir dipersist di
+`localStorage` (`forlite.annKind`). Tidak ada perubahan schema/backend.
 
 Fokus ke modul Autopsy ringan yang memakai ulang `View`/index/hasil yang ada;
 tanpa JVM/Solr/NSRL, evidence tetap read-only.
@@ -650,8 +666,8 @@ tanpa JVM/Solr/NSRL, evidence tetap read-only.
   USB, user accounts, recent documents), network artifacts (PCAP/DNS
   cache/hosts), thumbnail/gallery gambar. Jangan jadi milestone terpisah
   kecuali kebutuhan nyata muncul.
-- **Penempatan UI (nav menjadi `Main | Overview | Timeline | Artifacts | Tags |
-  Triage | Report`)**:
+- **Penempatan UI (nav menjadi `Main | Overview | Timeline | Artifacts |
+  Annotations | Triage | Report`; revisi: `Annotations` = `Tags | Notes`)**:
   - **Preview kanan**: badge kecil di header untuk mismatch/encrypted/ada
     catatan; field status mismatch/encryption di metadata; editor catatan
     per-file di inspector (group `Notes` atau tombol di header); tab
@@ -663,18 +679,21 @@ tanpa JVM/Solr/NSRL, evidence tetap read-only.
     Search`; filter/urut/waktu + klik baris membuka detail/preview tanpa
     kehilangan daftar. Satu top-level tab dipilih supaya nav tidak bengkak;
     kategori + count ditampilkan seperti katalog `Results` Autopsy.
-  - **Sidebar kiri bawah (area kosong di bawah SOURCES)**: dock `ANALYSIS`
-    yang bisa diciutkan/di-resize; daftar SOURCES tetap scroll sendiri, dock
-    scroll sendiri, state persist. Isi awal: daftar catatan analis lintas file
-    (`Notes`, klik item membuka preview) + catatan umum case; opsional shortcut
-    jumlah artefak (`Email`, `Web`) menuju tab Artifacts.
+  - **Sidebar kiri bawah (area kosong di bawah SOURCES)**: dock `NOTES`
+    (awalnya direncanakan `ANALYSIS`) yang bisa diciutkan/di-resize; daftar
+    SOURCES tetap scroll sendiri, dock scroll sendiri, state persist. Isi:
+    daftar catatan analis lintas file (`Notes`, klik item membuka preview),
+    pratinjau case note read-only + link edit, dan shortcut jumlah artefak
+    (`Email`, `Web`) menuju tab Artifacts.
   - **Triage**: section/filter baru `Extension mismatch`, `Encrypted`,
     `Interesting files` (plus temuan registry/browser bila dibuat); pengaturan
     rules interesting-file lewat modal di toolbar Triage, tetap satu panel.
   - **Overview**: KPI + daftar clickable mismatch/encrypted/catatan menuju
     preview atau Triage terfilter; ringkasan jumlah email/web artifacts.
-  - **Tags**: tetap murni Tags (tidak perlu sub-tab `Notes`; daftar catatan
-    ada di dock sidebar + editor di preview).
+  - **Annotations** (revisi dari rencana awal `Tags` murni): sub-tab
+    `Tags | Notes`. `Tags` tetap daftar label; `Notes` daftar catatan lintas
+    file + search + editor case note. Dock sidebar `NOTES` melengkapi
+    pratinjau/akses cepat tanpa duplikasi editor.
   - **Report**: section temuan baru (mismatch, encrypted, interesting files,
     catatan analis); ringkasan email/web artifacts bila ada.
   - **Main**: bila gallery dibuat, cukup toggle `List | Gallery` di toolbar tree,
@@ -716,18 +735,19 @@ Rincian desain di 6.4.
 - [x] Landing **Open case / New case** (tanpa host), case store/registry +
       API list/create/open/close/delete case; close -> landing.
 - [x] Topbar 2 baris: `Forlite · <case> · v1.0` + nav teks kiri
-      `Main | Overview | Timeline | Artifacts | Tags | Triage | Report` +
-      search kanan (Artifacts ditambahkan di M9); Grep tidak jadi tab (raw
-      scan jadi aksi sekunder di search bar + CLI).
+      `Main | Overview | Timeline | Artifacts | Annotations | Triage | Report` +
+      search kanan (Artifacts/Annotations ditambahkan di M9); Grep tidak jadi
+      tab (raw scan jadi aksi sekunder di search bar + CLI).
 - [x] Handle hide sidebar `>` di tepi kanan-tengah sidebar (tetap muncul saat
       tersembunyi).
 - [x] Search 3 mode radio `File | Content | All`, default File.
-- [x] Klik Timeline/Triage/Tags/Report/Search/raw scan hanya buka preview
-      kanan, panel kiri stay (tidak redirect ke tree).
+- [x] Klik Timeline/Triage/Annotations (Tags/Notes)/Report/Search/raw scan
+      hanya buka preview kanan, panel kiri stay (tidak redirect ke tree).
 - [x] Raw scan: tanpa tombol close + tanpa header source, tabel flat
       full-size seperti timeline; klik hit -> detail/hex di kanan.
 - [x] Context menu klik kanan custom: Copy + Select all scoped per section;
-      Timeline/Triage/Tags/raw scan punya **See in Main**; Main tree punya
+      Timeline/Triage/Annotations/Tags/raw scan punya **See in Main**; Main
+      tree punya
       **Download file** / **Download folder** dengan dialog folder tree host
       interaktif + endpoint export streaming/progress.
 - [x] Report interaktif (dari JSON) dengan item clickable ke preview kanan;

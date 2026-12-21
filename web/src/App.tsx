@@ -21,6 +21,7 @@ import { BrowseDialog } from "./BrowseDialog";
 import { Landing } from "./Landing";
 import { Preview } from "./Preview";
 import {
+  AnnotationsView,
   ArtifactsView,
   GrepSummary,
   GrepView,
@@ -28,7 +29,6 @@ import {
   RawHitPreview,
   ReportView,
   SearchView,
-  TagsView,
   TimelineView,
   TriageView,
 } from "./Views";
@@ -55,7 +55,7 @@ const TREE_MIN = 460;
 const PREVIEW_MIN = 300;
 const DIVIDER_W = 6;
 
-type Panel = "main" | "overview" | "timeline" | "artifacts" | "tags" | "triage" | "report" | "grep";
+type Panel = "main" | "overview" | "timeline" | "artifacts" | "annotations" | "triage" | "report" | "grep";
 type SearchMode = "file" | "content" | "all";
 
 export default function App() {
@@ -106,8 +106,16 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
 
   const [panel, setPanel] = useState<Panel>("main");
   const [artKind, setArtKind] = useState<"email" | "web">("email");
+  const [annKind, setAnnKind] = useState<"tags" | "notes">(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("forlite.annKind") : null;
+    return saved === "notes" ? "notes" : "tags";
+  });
   const [timeline, setTimeline] = useState<TimelineEvent[] | null>(null);
   const [tagsList, setTagsList] = useState<Tag[] | null>(null);
+  const [annNotes, setAnnNotes] = useState<Note[] | null>(null);
+  const [annNotesLoading, setAnnNotesLoading] = useState(false);
+  const [annNotesErr, setAnnNotesErr] = useState<string | null>(null);
+  const [annNotesQ, setAnnNotesQ] = useState("");
 
   const [triageRes, setTriageRes] = useState<TriageReport | null>(null);
   const [triageBusy, setTriageBusy] = useState(false);
@@ -120,7 +128,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
   const [overviewSeq, setOverviewSeq] = useState(0);
 
-  // M9 sidebar ANALYSIS dock: analyst notes across files, case note, artifact shortcuts.
+  // M9 sidebar NOTES dock: analyst notes across files, case note, artifact shortcuts.
   const [dockOpen, setDockOpen] = useState<boolean>(
     () => typeof localStorage === "undefined" || localStorage.getItem("forlite.dockOpen") !== "0"
   );
@@ -413,10 +421,36 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       api<{ events: TimelineEvent[] }>("/api/timeline?limit=500")
         .then((r) => setTimeline(r.events))
         .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
-    } else if (panel === "tags") {
+    } else if (panel === "annotations") {
       reloadTagsIfOpen(true);
     }
   }, [panel, st, reloadTagsIfOpen]);
+
+  // Annotations > Notes: full cross-file list with optional text search.
+  useEffect(() => {
+    if (panel !== "annotations") return;
+    let cancel = false;
+    const t = setTimeout(async () => {
+      setAnnNotesLoading(true);
+      setAnnNotesErr(null);
+      try {
+        const params = new URLSearchParams();
+        const q = annNotesQ.trim();
+        if (q) params.set("q", q);
+        const qs = params.toString();
+        const r = await api<{ notes: Note[] }>(`/api/notes${qs ? `?${qs}` : ""}`);
+        if (!cancel) setAnnNotes(r.notes);
+      } catch (e) {
+        if (!cancel) setAnnNotesErr(String(e).replace(/^Error:\s*/, ""));
+      } finally {
+        if (!cancel) setAnnNotesLoading(false);
+      }
+    }, annNotesQ.trim() ? 220 : 0);
+    return () => {
+      cancel = true;
+      clearTimeout(t);
+    };
+  }, [panel, annNotesQ, notesSeq, st]);
 
   // Overview (M8): fetch when the Overview tab is open or data is invalidated.
   useEffect(() => {
@@ -439,7 +473,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     };
   }, [panel, st, overviewSeq]);
 
-  // Sidebar ANALYSIS dock (M9): cross-file analyst notes (optionally filtered).
+  // Sidebar NOTES dock (M9): cross-file analyst notes (optionally filtered).
   useEffect(() => {
     let cancel = false;
     const t = setTimeout(async () => {
@@ -517,6 +551,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       /* ignore */
     }
   }, [dockHeight]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("forlite.annKind", annKind);
+    } catch {
+      /* ignore */
+    }
+  }, [annKind]);
 
   const selectFile = useCallback(async (node: Node, volumeId: number) => {
     if (node.kind === KIND_DIR) return;
@@ -596,6 +638,25 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setCaseNoteBusy(false);
     }
   }, [caseNoteDraft]);
+
+  const showAnnotations = useCallback((kind: "tags" | "notes") => {
+    setAnnKind(kind);
+    setQuery("");
+    setRawHit(null);
+    setPanel("annotations");
+  }, []);
+
+  const deleteNote = useCallback(
+    async (id: number) => {
+      try {
+        await api(`/api/notes/${id}`, { method: "DELETE" });
+        bumpNotes();
+      } catch (e) {
+        setErr(String(e).replace(/^Error:\s*/, ""));
+      }
+    },
+    [bumpNotes]
+  );
 
   const seeInMain = useCallback(
     (n: Node) => {
@@ -685,7 +746,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
           body: JSON.stringify({ node_id: nodeId, label }),
         });
         replaceTagsInContent((tags) => [...tags.filter((x) => x.label !== t.label), { ...t, node_id: nodeId }]);
-        await reloadTagsIfOpen(panel === "tags");
+        await reloadTagsIfOpen(panel === "annotations");
         setOverviewSeq((v) => v + 1);
       } catch (e) {
         setErr(String(e).replace(/^Error:\s*/, ""));
@@ -699,7 +760,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       try {
         await api<{ removed: number }>(`/api/tags/${tagId}`, { method: "DELETE" });
         replaceTagsInContent((tags) => tags.filter((t) => t.id !== tagId));
-        await reloadTagsIfOpen(panel === "tags");
+        await reloadTagsIfOpen(panel === "annotations");
         setOverviewSeq((v) => v + 1);
       } catch (e) {
         setErr(String(e).replace(/^Error:\s*/, ""));
@@ -882,7 +943,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     { key: "overview", label: "Overview", title: "Case overview" },
     { key: "timeline", label: "Timeline", title: "Timeline of all files (mtime)" },
     { key: "artifacts", label: "Artifacts", title: "Email and web artifacts (Chrome/Firefox) extracted from the case" },
-    { key: "tags", label: "Tags", title: "Evidence tags" },
+    { key: "annotations", label: "Annotations", title: "Analyst tags and notes added to evidence" },
     { key: "triage", label: "Triage", title: "CTF triage: flags, suspicious names, deleted files" },
     { key: "report", label: "Report", title: "Interactive case report" },
   ];
@@ -1070,9 +1131,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                     className="dock-resizer"
                     role="separator"
                     aria-orientation="horizontal"
-                    aria-label="Resize analysis dock"
+                    aria-label="Resize notes dock"
                     tabIndex={0}
-                    title="Drag to resize analysis dock · double-click to reset · arrow keys to adjust"
+                    title="Drag to resize notes dock · double-click to reset · arrow keys to adjust"
                     onPointerDown={startDockDrag}
                     onDoubleClick={() => setDockHeight(230)}
                     onKeyDown={(e) => {
@@ -1086,12 +1147,12 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                     }}
                   />
                   <div className="dock-head">
-                    <span className="dock-title">ANALYSIS</span>
+                    <span className="dock-title">NOTES</span>
                     <button
                       className="dock-toggle"
                       onClick={() => setDockOpen(false)}
-                      title="Collapse analysis dock"
-                      aria-label="Collapse analysis dock"
+                      title="Collapse notes dock"
+                      aria-label="Collapse notes dock"
                       aria-expanded={true}
                     >
                       ▾
@@ -1100,10 +1161,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                   <div className="dock-body" data-scope="dock">
                     <div className="dock-section-title">
                       <span>Analyst notes</span>
-                      <span className="muted small">
+                      <button
+                        className="dock-link"
+                        onClick={() => showAnnotations("notes")}
+                        title="Open all notes in Annotations"
+                      >
                         {dockNotes.length}
-                        {dockNotesQ.trim() ? " match" : ""}
-                      </span>
+                        {dockNotesQ.trim() ? " match" : ""} · Open ▸
+                      </button>
                     </div>
                     <input
                       className="input dock-search"
@@ -1136,26 +1201,25 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
 
                     <div className="dock-section-title">
                       <span>Case note</span>
-                      {caseNoteBusy && <span className="muted small">Saving…</span>}
-                    </div>
-                    <textarea
-                      className="input dock-case-note"
-                      rows={2}
-                      placeholder="General note for this case…"
-                      aria-label="Case note"
-                      value={caseNoteDraft}
-                      onChange={(e) => setCaseNoteDraft(e.target.value)}
-                    />
-                    <div className="dock-case-actions">
                       <button
-                        className="btn small"
-                        onClick={() => void saveCaseNote()}
-                        disabled={caseNoteBusy || caseNoteDraft === caseNote}
+                        className="dock-link"
+                        onClick={() => showAnnotations("notes")}
+                        title="Edit the case note in Annotations > Notes"
                       >
-                        Save note
+                        Edit ▸
                       </button>
-                      {caseNoteDraft !== caseNote && <span className="muted small">unsaved</span>}
                     </div>
+                    <button
+                      className="dock-case-preview"
+                      onClick={() => showAnnotations("notes")}
+                      title="Open Annotations > Notes to edit the case note"
+                    >
+                      {caseNote.trim() ? (
+                        <span className="dock-note-body">{caseNote}</span>
+                      ) : (
+                        <span className="muted small">No case note yet. Click to add one in Notes.</span>
+                      )}
+                    </button>
 
                     <div className="dock-section-title">
                       <span>Artifacts</span>
@@ -1190,10 +1254,10 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 <button
                   className="dock-head dock-collapsed-head"
                   onClick={() => setDockOpen(true)}
-                  title="Expand analysis dock"
+                  title="Expand notes dock"
                   aria-expanded={false}
                 >
-                  <span className="dock-title">ANALYSIS</span>
+                  <span className="dock-title">NOTES</span>
                   <span className="muted small">
                     {dockNotes.length} note{dockNotes.length === 1 ? "" : "s"} ▸
                   </span>
@@ -1306,7 +1370,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 loading={overviewLoading}
                 error={overviewErr}
                 onOpen={openEntry}
-                onGoto={(p) => {
+                onGoto={(p, sub) => {
+                  if (p === "annotations" && sub) setAnnKind(sub);
                   setQuery("");
                   setRawHit(null);
                   setPanel(p);
@@ -1324,8 +1389,26 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 openMenu={openMenu}
                 onError={(msg) => setErr(msg)}
               />
-            ) : centerMode === "tags" ? (
-              <TagsView tags={tagsList} onOpen={openEntry} seeInMain={seeInMain} openMenu={openMenu} />
+            ) : centerMode === "annotations" ? (
+              <AnnotationsView
+                tab={annKind}
+                onTabChange={setAnnKind}
+                tags={tagsList}
+                notes={annNotes}
+                notesLoading={annNotesLoading}
+                notesError={annNotesErr}
+                notesQuery={annNotesQ}
+                setNotesQuery={setAnnNotesQ}
+                onOpen={openEntry}
+                seeInMain={seeInMain}
+                openMenu={openMenu}
+                caseNote={caseNote}
+                caseNoteDraft={caseNoteDraft}
+                caseNoteBusy={caseNoteBusy}
+                onCaseNoteDraft={setCaseNoteDraft}
+                onSaveCaseNote={() => void saveCaseNote()}
+                onDeleteNote={(id) => void deleteNote(id)}
+              />
             ) : centerMode === "triage" ? (
               <TriageView
                 res={triageRes}

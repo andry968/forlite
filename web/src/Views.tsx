@@ -13,6 +13,7 @@ import {
   type MismatchFinding,
   type NameFinding,
   type Node,
+  type Note,
   type Overview,
   type RawSlice,
   type Tag,
@@ -302,6 +303,196 @@ export function TagsView({
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// ---------------- Annotations: tags + notes (M9) ----------------
+
+function noteToNode(nt: Note): Node {
+  return {
+    id: nt.node_id,
+    inode: 0,
+    name: nt.name ?? nt.path?.split("/").pop() ?? "",
+    path: nt.path ?? "/",
+    kind: 1,
+    size: 0,
+    mode: 0,
+    uid: 0,
+    gid: 0,
+    mtime: 0,
+    deleted: !!nt.deleted,
+    volume_id: nt.volume_id ?? 0,
+    source_id: nt.source_id,
+  };
+}
+
+export function AnnotationsView({
+  tags,
+  notes,
+  notesLoading,
+  notesError,
+  notesQuery,
+  setNotesQuery,
+  tab,
+  onTabChange,
+  onOpen,
+  seeInMain,
+  openMenu,
+  caseNote,
+  caseNoteDraft,
+  caseNoteBusy,
+  onCaseNoteDraft,
+  onSaveCaseNote,
+  onDeleteNote,
+}: {
+  tags: Tag[] | null;
+  notes: Note[] | null;
+  notesLoading: boolean;
+  notesError: string | null;
+  notesQuery: string;
+  setNotesQuery: (v: string) => void;
+  tab: "tags" | "notes";
+  onTabChange: (t: "tags" | "notes") => void;
+  onOpen: (n: Node) => void;
+  seeInMain: (n: Node) => void;
+  openMenu: OpenMenu;
+  caseNote: string;
+  caseNoteDraft: string;
+  caseNoteBusy: boolean;
+  onCaseNoteDraft: (v: string) => void;
+  onSaveCaseNote: () => void;
+  onDeleteNote: (id: number) => void;
+}) {
+  return (
+    <div className="annotations-wrap">
+      <div className="triage-toolbar annotations-toolbar">
+        <div className="subtabs" role="tablist" aria-label="Annotation categories">
+          <button
+            className={"subtab" + (tab === "tags" ? " active" : "")}
+            onClick={() => onTabChange("tags")}
+            aria-pressed={tab === "tags"}
+          >
+            Tags <span className="count">{tags ? tags.length : "…"}</span>
+          </button>
+          <button
+            className={"subtab" + (tab === "notes" ? " active" : "")}
+            onClick={() => onTabChange("notes")}
+            aria-pressed={tab === "notes"}
+          >
+            Notes <span className="count">{notes ? notes.length : "…"}</span>
+          </button>
+        </div>
+        <div className="spacer" />
+        {tab === "notes" && (
+          <input
+            className="input ann-search"
+            placeholder="Search notes…"
+            aria-label="Search analyst notes"
+            value={notesQuery}
+            onChange={(e) => setNotesQuery(e.target.value)}
+          />
+        )}
+      </div>
+
+      {tab === "tags" ? (
+        <TagsView tags={tags} onOpen={onOpen} seeInMain={seeInMain} openMenu={openMenu} />
+      ) : (
+        <div className="ann-notes">
+          <section className="ann-case-note">
+            <div className="ann-case-head">
+              <h3>Case note</h3>
+              {caseNoteBusy && <span className="muted small">Saving…</span>}
+            </div>
+            <textarea
+              className="input ann-case-input"
+              rows={3}
+              placeholder="General note for this case…"
+              aria-label="Case note"
+              value={caseNoteDraft}
+              onChange={(e) => onCaseNoteDraft(e.target.value)}
+            />
+            <div className="ann-case-actions">
+              <button
+                className="btn small"
+                onClick={onSaveCaseNote}
+                disabled={caseNoteBusy || caseNoteDraft === caseNote}
+              >
+                Save case note
+              </button>
+              {caseNoteDraft !== caseNote && <span className="muted small">unsaved</span>}
+            </div>
+          </section>
+
+          {notesError && <div className="muted pad err">{notesError}</div>}
+          {notesLoading && !notes && <div className="muted pad">Loading notes…</div>}
+          {notes && notes.length === 0 && (
+            <div className="muted pad">
+              {notesQuery.trim()
+                ? "No notes match."
+                : "No analyst notes yet. Add one from the preview inspector."}
+            </div>
+          )}
+          {notes && notes.length > 0 && (
+            <div className="tablewrap" data-scope="notes" onContextMenu={(e) => openMenu(e)}>
+              <div className="result-head">
+                {notes.length} {notesQuery.trim() ? "matching " : ""}note{notes.length === 1 ? "" : "s"}
+              </div>
+              <table className="tbl notes-tbl">
+                <colgroup>
+                  <col className="col-time" />
+                  <col />
+                  <col className="col-src" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Updated</th>
+                    <th>File / Note</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {notes.map((nt) => {
+                    const n = noteToNode(nt);
+                    return (
+                      <tr
+                        key={nt.id}
+                        className={"row" + (nt.deleted ? " deleted" : "")}
+                        {...rowProps(() => onOpen(n))}
+                        onContextMenu={(e) =>
+                          openMenu(e, {
+                            copyText: `${nt.path ?? ""}\n${nt.body}`,
+                            extra: [
+                              seeInMainItem(n, seeInMain),
+                              {
+                                label: "Delete note",
+                                onClick: () => {
+                                  if (window.confirm("Delete this note?")) onDeleteNote(nt.id);
+                                },
+                              },
+                            ],
+                          })
+                        }
+                      >
+                        <td className="mono nowrap">{fmtTimeFull(nt.updated_at ?? nt.created_at ?? 0)}</td>
+                        <td className="note-cell">
+                          <div className="name-line">
+                            <FileIcon />
+                            <span className="path-text" title={nt.path}>{nt.path ?? `node #${nt.node_id}`}</span>
+                            {nt.deleted && <span className="tag-del">deleted</span>}
+                          </div>
+                          <div className="note-body" title={nt.body}>{nt.body}</div>
+                        </td>
+                        <td className="mono">#{nt.source_id}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1441,7 +1632,10 @@ export function OverviewView({
   loading: boolean;
   error: string | null;
   onOpen: (n: Node) => void;
-  onGoto: (p: "main" | "timeline" | "artifacts" | "tags" | "triage" | "report") => void;
+  onGoto: (
+    p: "main" | "timeline" | "artifacts" | "annotations" | "triage" | "report",
+    sub?: "tags" | "notes"
+  ) => void;
   openMenu: OpenMenu;
 }) {
   if (loading && !data) return <div className="muted pad">Loading overview…</div>;
@@ -1510,10 +1704,12 @@ export function OverviewView({
           <label>Deleted</label><b>{data.deleted.toLocaleString()}</b>
         </button>
         <div className="kpi"><label>Bytes</label><b>{fmtSize(data.bytes)}</b></div>
-        <button className="kpi clickable" onClick={() => onGoto("tags")} title="Open Tags">
+        <button className="kpi clickable" onClick={() => onGoto("annotations", "tags")} title="Open Annotations: Tags">
           <label>Tags</label><b>{data.tag_count}</b>
         </button>
-        <div className="kpi"><label>Notes</label><b>{data.note_count}</b></div>
+        <button className="kpi clickable" onClick={() => onGoto("annotations", "notes")} title="Open Annotations: Notes">
+          <label>Notes</label><b>{data.note_count}</b>
+        </button>
         <button className="kpi clickable" onClick={() => onGoto("triage")} title="Open Triage">
           <label>Flags</label><b>{data.triage.ran ? data.triage.flags : "—"}</b>
         </button>
@@ -1656,7 +1852,7 @@ export function OverviewView({
           {data.tags_by_label.length > 0 && (
             <div className="ov-chips">
               {data.tags_by_label.slice(0, 12).map((t) => (
-                <button key={t.name} className="chip clickable" onClick={() => onGoto("tags")}>{t.name} · {t.count}</button>
+                <button key={t.name} className="chip clickable" onClick={() => onGoto("annotations", "tags")}>{t.name} · {t.count}</button>
               ))}
             </div>
           )}
@@ -1725,7 +1921,10 @@ export function OverviewView({
         </section>
 
         <section className="ov-card">
-          <h3>Analyst notes <span className="muted small">{data.note_count}</span></h3>
+          <h3>
+            Analyst notes <span className="muted small">{data.note_count}</span>
+            <button className="btn small ov-head-btn" onClick={() => onGoto("annotations", "notes")}>Open Notes</button>
+          </h3>
           {data.notes.length === 0 ? (
             <div className="muted small pad">No notes yet. Add a note from the preview inspector.</div>
           ) : (

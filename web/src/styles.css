@@ -3019,6 +3019,126 @@ body.resizing-row {
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
+.dock-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--accent-hover);
+  cursor: pointer;
+}
+.dock-link:hover {
+  text-decoration: underline;
+}
+.dock-case-preview {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  padding: 5px 7px;
+  cursor: pointer;
+}
+.dock-case-preview:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+/* ---------- M9 Annotations tab (tags + notes) ---------- */
+.annotations-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.annotations-wrap > .tablewrap {
+  flex: 1;
+  min-height: 0;
+}
+.annotations-toolbar .subtabs {
+  flex: none;
+}
+.ann-search {
+  width: 240px;
+  height: 26px;
+  font-size: 12px;
+}
+.ann-notes {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ann-notes .tablewrap {
+  flex: none;
+  overflow: visible;
+  min-height: 0;
+}
+.ann-case-note {
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+.ann-case-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ann-case-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.ann-case-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  height: auto;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 6px 8px;
+}
+.ann-case-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.notes-tbl col.col-time {
+  width: 172px;
+}
+.notes-tbl td.note-cell {
+  white-space: normal;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.note-body {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 62px;
+  overflow: hidden;
+}
+.ov-head-btn {
+  margin-left: auto;
+}
 
 /* ---------- M9 interesting-file rules modal ---------- */
 .rules-modal {

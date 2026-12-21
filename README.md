@@ -10,7 +10,8 @@ file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
 the Overview dashboard, preview inspector polish (header tag chips, compact
 grouped metadata, resizable meta splitter), and lightweight forensic modules
 (extension mismatch + encryption detection, configurable interesting-file
-rules, analyst notes + sidebar ANALYSIS dock, Email and browser Web artifact
+rules, Annotations tab (Tags | Notes) + sidebar NOTES dock, Email and browser
+Web artifact
 lists/viewers, schema v6); plus M4 (native NTFS, FAT12/16/32, exFAT and qcow2
 readers, UTF-16 text extraction, signature carver), M3 (LUKS1/LUKS2 unlocked
 in memory, cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
@@ -90,7 +91,8 @@ factor.
   search is safe and returns highlighted snippets across sources/volumes
 - **Timeline**: files ordered by mtime across sources, time-range filter
   (unix epoch or `YYYY-MM-DD [HH:MM:SS]` UTC), deleted files, directories
-- **Tags**: per-file evidence labels (UNIQUE per node+label), filterable by label
+- **Tags**: per-file evidence labels (UNIQUE per node+label), filterable by
+  label; shown under **Annotations > Tags**
 - **Read file**: native for ext4/squashfs/cpio/NTFS/FAT/exFAT, including
   files inside VDI/VMDK/qcow2/LVM/LUKS; VDI/VMDK/qcow2 with supported
   filesystems create **no raw cache at all**
@@ -139,11 +141,16 @@ factor.
   through a throwaway temp copy including `-wal`/`-shm` sidecars (evidence
   never opened directly or written); unknown schemas are skipped with notes.
   Results are cached per case signature in `artifact_cache`
-- **Analyst notes & workspace dock (M9)** — per-node notes (schema v6 `note`
-  table, cascade-deleted with nodes) edited/deleted in the preview and
-  searchable via `/api/notes?q=`; sidebar **ANALYSIS** dock (collapsible and
-  resizable, persisted) lists notes, a case-level note (`/api/case-note`),
-  and Email/Web artifact counts linking to the Artifacts tab
+- **Annotations (Tags | Notes) & sidebar NOTES dock (M9)** — the
+  **Annotations** tab has two sub-tabs: **Tags** (per-file labels, context
+  menu, See in Main) and **Notes** (cross-file analyst note list ordered by
+  update time with `?q=` search, row click to preview, delete, and the
+  case-note editor). Per-node notes (schema v6 `note` table, cascade-deleted
+  with nodes) are edited/deleted in the preview inspector. The sidebar
+  **NOTES** dock (collapsible and resizable, persisted) lists notes (click to
+  preview), shows a read-only case-note preview with a link to Annotations >
+  Notes, and Email/Web artifact counts linking to the Artifacts tab. The
+  case note is stored in `meta.case_note` via `/api/case-note`.
 - **Case shell (M5)** — landing page with **Open case** / **New case** (title +
   optional evidence path + Browse), resume banner, delete case without
   touching evidence, and Close case back to landing; server can run with no
@@ -178,7 +185,7 @@ factor.
   validating path components, and streaming progress over SSE.
 - **Web UI** (`forlite-server`): light, calm workbench with a two-row topbar
   (`Forlite · case · v1.0`, text nav `Main | Overview | Timeline | Artifacts |
-  Tags | Triage | Report` and search bar with radio `File | Content | All`
+  Annotations | Triage | Report` and search bar with radio `File | Content | All`
   default `File` plus a secondary **Raw scan** action), hideable Data Sources
   sidebar via a `>`/`<` edge handle (`Ctrl/Cmd+B`, persisted), path input +
   Browse dialog (file/folder, filter, hidden, quick locations, New folder),
@@ -188,10 +195,10 @@ factor.
   divider (persisted width, min widths 460/300, double-click reset), metadata/
   viewer splitter, custom right-click menu (Copy, scoped Select all, See in
   Main, Download), interactive report from JSON, full Overview dashboard,
-  Timeline, Artifacts (Email/Web), Tags, CTF Triage with Rules modal, raw
-  scan flat table, LUKS unlock form + passphrase on add, sidebar ANALYSIS dock
-  for notes/case note/artifact shortcuts, SSE auto-refresh, and the SPA
-  embedded in the server binary. All UI copy is English.
+  Timeline, Artifacts (Email/Web), Annotations (Tags/Notes), CTF Triage with
+  Rules modal, raw scan flat table, LUKS unlock form + passphrase on add,
+  sidebar NOTES dock for notes/case note preview/artifact shortcuts, SSE
+  auto-refresh, and the SPA embedded in the server binary. All UI copy is English.
 
 ### Native reader notes
 
@@ -332,12 +339,14 @@ cargo build --release
   `/api/artifacts/web`, `/api/events` (SSE).
 - UI tips: choose the search mode with the radio **File | Content | All**
   (default File) and press Enter; **Raw scan** next to it scans raw volume
-  bytes. Use **Main**, **Overview**, **Timeline**, **Artifacts**, **Tags**,
-  **Triage**, and **Report** in the second topbar row; **Close case** is in
-  the sidebar footer. Overview cards/lists jump to tabs or open the preview;
-  the sidebar **ANALYSIS** dock holds per-file notes (click to preview),
-  the case note, and Email/Web shortcuts; edit notes and add tags in the
-  preview panel; **Rules…** in the Triage toolbar edits custom interesting-
+  bytes. Use **Main**, **Overview**, **Timeline**, **Artifacts**,
+  **Annotations** (Tags | Notes), **Triage**, and **Report** in the second
+  topbar row; **Close case** is in the sidebar footer. Overview cards/lists
+  jump to tabs (including Annotations > Tags/Notes) or open the preview; the
+  sidebar **NOTES** dock holds per-file notes (click to preview), a read-only
+  case-note preview linking to Annotations > Notes, and Email/Web shortcuts;
+  edit notes and add tags in the preview panel; edit the case note in
+  Annotations > Notes; **Rules…** in the Triage toolbar edits custom interesting-
   file rules; Email/Web lists in Artifacts open node previews (Email tab for
   EML/MBOX files). Clicking search/timeline/tags/triage/report/raw-scan
   results opens the right preview without changing the left panel;
