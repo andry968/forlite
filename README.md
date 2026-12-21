@@ -10,8 +10,7 @@ file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
 the Overview dashboard, preview inspector polish (header tag chips, compact
 grouped metadata, resizable meta splitter), and lightweight forensic modules
 (extension mismatch + encryption detection, configurable interesting-file
-rules, Annotations tab (Tags | Notes) + sidebar NOTES dock, Email and browser
-Web artifact
+rules, Annotations tab (Tags | Notes), Email and browser Web artifact
 lists/viewers, schema v6); plus M4 (native NTFS, FAT12/16/32, exFAT and qcow2
 readers, UTF-16 text extraction, signature carver), M3 (LUKS1/LUKS2 unlocked
 in memory, cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
@@ -141,16 +140,13 @@ factor.
   through a throwaway temp copy including `-wal`/`-shm` sidecars (evidence
   never opened directly or written); unknown schemas are skipped with notes.
   Results are cached per case signature in `artifact_cache`
-- **Annotations (Tags | Notes) & sidebar NOTES dock (M9)** — the
-  **Annotations** tab has two sub-tabs: **Tags** (per-file labels, context
-  menu, See in Main) and **Notes** (cross-file analyst note list ordered by
-  update time with `?q=` search, row click to preview, delete, and the
-  case-note editor). Per-node notes (schema v6 `note` table, cascade-deleted
-  with nodes) are edited/deleted in the preview inspector. The sidebar
-  **NOTES** dock (collapsible and resizable, persisted) lists notes (click to
-  preview), shows a read-only case-note preview with a link to Annotations >
-  Notes, and Email/Web artifact counts linking to the Artifacts tab. The
-  case note is stored in `meta.case_note` via `/api/case-note`.
+- **Annotations (Tags | Notes) (M9)** — the **Annotations** tab has two
+  sub-tabs: **Tags** (per-file labels, context menu, See in Main) and
+  **Notes** (cross-file analyst note list ordered by update time with `?q=`
+  search, row click to preview, delete, and the case-note editor). Per-node
+  notes (schema v6 `note` table, cascade-deleted with nodes) are
+  edited/deleted in the preview inspector. The case note is stored in
+  `meta.case_note` via `/api/case-note`. No duplicate sidebar notes dock.
 - **Case shell (M5)** — landing page with **Open case** / **New case** (title +
   optional evidence path + Browse), resume banner, delete case without
   touching evidence, and Close case back to landing; server can run with no
@@ -197,8 +193,7 @@ factor.
   Main, Download), interactive report from JSON, full Overview dashboard,
   Timeline, Artifacts (Email/Web), Annotations (Tags/Notes), CTF Triage with
   Rules modal, raw scan flat table, LUKS unlock form + passphrase on add,
-  sidebar NOTES dock for notes/case note preview/artifact shortcuts, SSE
-  auto-refresh, and the SPA embedded in the server binary. All UI copy is English.
+  SSE auto-refresh, and the SPA embedded in the server binary. All UI copy is English.
 
 ### Native reader notes
 
@@ -342,10 +337,8 @@ cargo build --release
   bytes. Use **Main**, **Overview**, **Timeline**, **Artifacts**,
   **Annotations** (Tags | Notes), **Triage**, and **Report** in the second
   topbar row; **Close case** is in the sidebar footer. Overview cards/lists
-  jump to tabs (including Annotations > Tags/Notes) or open the preview; the
-  sidebar **NOTES** dock holds per-file notes (click to preview), a read-only
-  case-note preview linking to Annotations > Notes, and Email/Web shortcuts;
-  edit notes and add tags in the preview panel; edit the case note in
+  jump to tabs (including Annotations > Tags/Notes) or open the preview; edit
+  notes and add tags in the preview panel, and edit the case note in
   Annotations > Notes; **Rules…** in the Triage toolbar edits custom interesting-
   file rules; Email/Web lists in Artifacts open node previews (Email tab for
   EML/MBOX files). Clicking search/timeline/tags/triage/report/raw-scan
@@ -391,9 +384,9 @@ extraction guards, OOXML/legacy documents, and the M8/M9 modules
 extension mismatch + encryption detection + interesting rules, analyst notes
 CRUD/search/cascade + artifact cache, EML/MBOX parsing and case scan, Chrome/
 Firefox SQLite/JSON parsing and case scan on a synthetic exFAT image, and
-WAL sidecar recovery from a temp copy. The UI (Overview, dock, Rules modal,
-Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build and
-endpoint smoke tests; no headless-browser test is checked into the repo.
+WAL sidecar recovery from a temp copy. The UI (Overview, Annotations, Rules
+modal, Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build
+and endpoint smoke tests; no headless-browser test is checked into the repo.
 
 ## Layout
 

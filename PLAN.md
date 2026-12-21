@@ -264,7 +264,7 @@ Tambahan schema (aditif, case lama tetap terbuka; status implementasi):
   (modal Rules di Triage, custom rules di `meta`, opsional `FORLITE_RULES`),
   catatan analis per-node (schema v6 `note`, editor preview, search) + case
   note (`meta`), tab **Annotations** (`Tags | Notes`, case note di Notes),
-  dock sidebar **NOTES**, tab **Artifacts** (`Email | Web`);
+  tab **Artifacts** (`Email | Web`);
   parser EML/MBOX + tab preview Email, parser Chrome/Firefox (History/
   Downloads/Bookmarks/Search) via salinan temp + WAL/SHM, cache
   `artifact_cache`; findings mismatch/encrypted/interesting/notes ikut
@@ -600,19 +600,18 @@ Catatan implementasi: tabel `note` + `artifact_cache` (schema v6), meta
 `case_note` + `interesting_rules`, endpoint `/api/notes`, `/api/case-note`,
 `/api/rules`, `/api/artifacts/email`, `/api/artifacts/email/messages`,
 `/api/artifacts/web`; modul `forensics.rs`, `email.rs`, `web.rs`; UI tab
-**Annotations** (`Tags | Notes`), dock **NOTES**, tab Artifacts, modal Rules,
-tab preview Email. Registry hive tetap kandidat backlog (tidak dikerjakan di
-M9).
+**Annotations** (`Tags | Notes`), tab Artifacts, modal Rules, tab preview
+Email. Registry hive tetap kandidat backlog (tidak dikerjakan di M9).
 
-Revisi pasca-implementasi (keputusan user): sidebar dock diganti nama dari
-`ANALYSIS` menjadi `NOTES` agar tidak bentrok dengan istilah analisis lain;
-tab `Tags` diganti menjadi `Annotations` dengan sub-tab `Tags | Notes`
-(konsisten dengan `Artifacts > Email | Web`). `Notes` berisi daftar catatan
-lintas file (urut `updated_at`, search `?q=`, klik baris membuka preview,
-hapus, konteks menu) dan editor **case note**; dock `NOTES` hanya menampilkan
-pratinjau case note read-only + link ke `Annotations > Notes` supaya tidak ada
-dua editor aktif. Overview KPI Tags/Notes dan daftar catatan melakukan
-deep-link ke sub-tab terkait; sub-tab terakhir dipersist di
+Revisi pasca-implementasi (keputusan user): tab `Tags` diganti menjadi
+`Annotations` dengan sub-tab `Tags | Notes` (konsisten dengan `Artifacts >
+Email | Web`). `Notes` berisi daftar catatan lintas file (urut `updated_at`,
+search `?q=`, klik baris membuka preview, hapus, konteks menu) dan editor
+**case note**. Sidebar dock `ANALYSIS`/`NOTES` yang sempat dibuat akhirnya
+**dihapus** karena menduplikasi isi `Annotations > Notes`; sidebar kiri kini
+hanya berisi SOURCES (tinggi penuh) + footer Close case, dan shortcut artefak
+cukup lewat nav **Artifacts**. Overview KPI Tags/Notes dan daftar catatan
+melakukan deep-link ke sub-tab terkait; sub-tab terakhir dipersist di
 `localStorage` (`forlite.annKind`). Tidak ada perubahan schema/backend.
 
 Fokus ke modul Autopsy ringan yang memakai ulang `View`/index/hasil yang ada;
@@ -679,12 +678,10 @@ tanpa JVM/Solr/NSRL, evidence tetap read-only.
     Search`; filter/urut/waktu + klik baris membuka detail/preview tanpa
     kehilangan daftar. Satu top-level tab dipilih supaya nav tidak bengkak;
     kategori + count ditampilkan seperti katalog `Results` Autopsy.
-  - **Sidebar kiri bawah (area kosong di bawah SOURCES)**: dock `NOTES`
-    (awalnya direncanakan `ANALYSIS`) yang bisa diciutkan/di-resize; daftar
-    SOURCES tetap scroll sendiri, dock scroll sendiri, state persist. Isi:
-    daftar catatan analis lintas file (`Notes`, klik item membuka preview),
-    pratinjau case note read-only + link edit, dan shortcut jumlah artefak
-    (`Email`, `Web`) menuju tab Artifacts.
+  - **Sidebar kiri bawah**: dock `ANALYSIS`/`NOTES` awalnya direncanakan
+    (daftar catatan, case note, shortcut artefak) tetapi **dihapus** setelah
+    evaluasi UI karena menduplikasi `Annotations > Notes`; SOURCES memakai
+    tinggi penuh dan shortcut artefak lewat nav `Artifacts`.
   - **Triage**: section/filter baru `Extension mismatch`, `Encrypted`,
     `Interesting files` (plus temuan registry/browser bila dibuat); pengaturan
     rules interesting-file lewat modal di toolbar Triage, tetap satu panel.
@@ -692,8 +689,7 @@ tanpa JVM/Solr/NSRL, evidence tetap read-only.
     preview atau Triage terfilter; ringkasan jumlah email/web artifacts.
   - **Annotations** (revisi dari rencana awal `Tags` murni): sub-tab
     `Tags | Notes`. `Tags` tetap daftar label; `Notes` daftar catatan lintas
-    file + search + editor case note. Dock sidebar `NOTES` melengkapi
-    pratinjau/akses cepat tanpa duplikasi editor.
+    file + search + editor case note.
   - **Report**: section temuan baru (mismatch, encrypted, interesting files,
     catatan analis); ringkasan email/web artifacts bila ada.
   - **Main**: bila gallery dibuat, cukup toggle `List | Gallery` di toolbar tree,

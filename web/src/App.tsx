@@ -5,7 +5,6 @@ import {
   token,
   type CaseState,
   type Content,
-  type EmailScan,
   type GrepResult,
   type Node,
   type Note,
@@ -15,7 +14,6 @@ import {
   type TimelineEvent,
   type TreeResult,
   type TriageReport,
-  type WebScan,
 } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
 import { Landing } from "./Landing";
@@ -105,7 +103,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [searchRes, setSearchRes] = useState<Node[] | null>(null);
 
   const [panel, setPanel] = useState<Panel>("main");
-  const [artKind, setArtKind] = useState<"email" | "web">("email");
   const [annKind, setAnnKind] = useState<"tags" | "notes">(() => {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("forlite.annKind") : null;
     return saved === "notes" ? "notes" : "tags";
@@ -128,22 +125,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
   const [overviewSeq, setOverviewSeq] = useState(0);
 
-  // M9 sidebar NOTES dock: analyst notes across files, case note, artifact shortcuts.
-  const [dockOpen, setDockOpen] = useState<boolean>(
-    () => typeof localStorage === "undefined" || localStorage.getItem("forlite.dockOpen") !== "0"
-  );
-  const [dockHeight, setDockHeight] = useState<number>(() => {
-    const v = Number(typeof localStorage !== "undefined" ? localStorage.getItem("forlite.dockHeight") : "");
-    return Number.isFinite(v) && v >= 120 && v <= 700 ? v : 230;
-  });
-  const [dockNotes, setDockNotes] = useState<Note[]>([]);
-  const [dockNotesLoading, setDockNotesLoading] = useState(false);
-  const [dockNotesQ, setDockNotesQ] = useState("");
   const [notesSeq, setNotesSeq] = useState(0);
-  const [artCounts, setArtCounts] = useState<{ email: number | null; web: number | null }>({
-    email: null,
-    web: null,
-  });
   const [caseNote, setCaseNote] = useState("");
   const [caseNoteDraft, setCaseNoteDraft] = useState("");
   const [caseNoteBusy, setCaseNoteBusy] = useState(false);
@@ -473,51 +455,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     };
   }, [panel, st, overviewSeq]);
 
-  // Sidebar NOTES dock (M9): cross-file analyst notes (optionally filtered).
-  useEffect(() => {
-    let cancel = false;
-    const t = setTimeout(async () => {
-      setDockNotesLoading(true);
-      try {
-        const params = new URLSearchParams();
-        const q = dockNotesQ.trim();
-        if (q) params.set("q", q);
-        const qs = params.toString();
-        const r = await api<{ notes: Note[] }>(`/api/notes${qs ? `?${qs}` : ""}`);
-        if (!cancel) setDockNotes(r.notes);
-      } catch {
-        /* dock errors are non-fatal */
-      } finally {
-        if (!cancel) setDockNotesLoading(false);
-      }
-    }, dockNotesQ.trim() ? 220 : 0);
-    return () => {
-      cancel = true;
-      clearTimeout(t);
-    };
-  }, [notesSeq, dockNotesQ, st]);
-
-  // Dock artifact shortcut counts (cached server-side by artifact kind+sig).
-  useEffect(() => {
-    if (!dockOpen || !st || st.sources.length === 0) return;
-    let cancel = false;
-    Promise.allSettled([api<EmailScan>("/api/artifacts/email"), api<WebScan>("/api/artifacts/web")]).then(
-      ([er, wr]) => {
-        if (cancel) return;
-        setArtCounts({
-          email: er.status === "fulfilled" ? er.value.messages.length : null,
-          web:
-            wr.status === "fulfilled"
-              ? wr.value.history.length + wr.value.downloads.length + wr.value.bookmarks.length + wr.value.search.length
-              : null,
-        });
-      }
-    );
-    return () => {
-      cancel = true;
-    };
-  }, [dockOpen, st]);
-
   // Case-level note (stored in the case DB meta table).
   useEffect(() => {
     if (!st) return;
@@ -535,22 +472,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       cancel = true;
     };
   }, [st?.case_id]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("forlite.dockOpen", dockOpen ? "1" : "0");
-    } catch {
-      /* ignore */
-    }
-  }, [dockOpen]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("forlite.dockHeight", String(Math.round(dockHeight)));
-    } catch {
-      /* ignore */
-    }
-  }, [dockHeight]);
 
   useEffect(() => {
     try {
@@ -601,28 +522,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     setOverviewSeq((v) => v + 1);
   }, []);
 
-  const openNote = useCallback(
-    (nt: Note) => {
-      if (nt.volume_id === undefined || nt.volume_id === null || !nt.path) return;
-      openEntry({
-        id: nt.node_id,
-        inode: 0,
-        name: nt.name ?? nt.path.split("/").pop() ?? nt.path,
-        path: nt.path,
-        kind: 1,
-        size: 0,
-        mode: 0,
-        uid: 0,
-        gid: 0,
-        mtime: 0,
-        deleted: !!nt.deleted,
-        volume_id: nt.volume_id,
-        source_id: nt.source_id,
-      });
-    },
-    [openEntry]
-  );
-
   const saveCaseNote = useCallback(async () => {
     setCaseNoteBusy(true);
     try {
@@ -638,13 +537,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setCaseNoteBusy(false);
     }
   }, [caseNoteDraft]);
-
-  const showAnnotations = useCallback((kind: "tags" | "notes") => {
-    setAnnKind(kind);
-    setQuery("");
-    setRawHit(null);
-    setPanel("annotations");
-  }, []);
 
   const deleteNote = useCallback(
     async (id: number) => {
@@ -916,28 +808,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     window.addEventListener("pointercancel", up);
   };
 
-  const startDockDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const startY = e.clientY;
-    const startH = dockHeight;
-    const sidebar = (e.currentTarget as HTMLElement).closest(".sidebar") as HTMLElement | null;
-    const move = (ev: PointerEvent) => {
-      const total = sidebar?.clientHeight ?? window.innerHeight;
-      const max = Math.max(120, total - 220);
-      setDockHeight(Math.min(Math.max(startH - (ev.clientY - startY), 110), max));
-    };
-    const up = () => {
-      document.body.classList.remove("resizing-row");
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-    };
-    document.body.classList.add("resizing-row");
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-  };
-
   const navItems: { key: Panel; label: string; title: string }[] = [
     { key: "main", label: "Main", title: "Volume tree" },
     { key: "overview", label: "Overview", title: "Case overview" },
@@ -1121,150 +991,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               )}
             </div>
 
-            <div
-              className={"analysis-dock" + (dockOpen ? "" : " collapsed")}
-              style={dockOpen ? { height: dockHeight } : undefined}
-            >
-              {dockOpen ? (
-                <>
-                  <div
-                    className="dock-resizer"
-                    role="separator"
-                    aria-orientation="horizontal"
-                    aria-label="Resize notes dock"
-                    tabIndex={0}
-                    title="Drag to resize notes dock · double-click to reset · arrow keys to adjust"
-                    onPointerDown={startDockDrag}
-                    onDoubleClick={() => setDockHeight(230)}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowUp") {
-                        e.preventDefault();
-                        setDockHeight((h) => Math.min(700, h + (e.shiftKey ? 64 : 16)));
-                      } else if (e.key === "ArrowDown") {
-                        e.preventDefault();
-                        setDockHeight((h) => Math.max(110, h - (e.shiftKey ? 64 : 16)));
-                      }
-                    }}
-                  />
-                  <div className="dock-head">
-                    <span className="dock-title">NOTES</span>
-                    <button
-                      className="dock-toggle"
-                      onClick={() => setDockOpen(false)}
-                      title="Collapse notes dock"
-                      aria-label="Collapse notes dock"
-                      aria-expanded={true}
-                    >
-                      ▾
-                    </button>
-                  </div>
-                  <div className="dock-body" data-scope="dock">
-                    <div className="dock-section-title">
-                      <span>Analyst notes</span>
-                      <button
-                        className="dock-link"
-                        onClick={() => showAnnotations("notes")}
-                        title="Open all notes in Annotations"
-                      >
-                        {dockNotes.length}
-                        {dockNotesQ.trim() ? " match" : ""} · Open ▸
-                      </button>
-                    </div>
-                    <input
-                      className="input dock-search"
-                      placeholder="Filter notes…"
-                      aria-label="Filter analyst notes"
-                      value={dockNotesQ}
-                      onChange={(e) => setDockNotesQ(e.target.value)}
-                    />
-                    <div className="dock-notes">
-                      {dockNotesLoading && dockNotes.length === 0 && (
-                        <div className="muted small pad">Loading notes…</div>
-                      )}
-                      {!dockNotesLoading && dockNotes.length === 0 && (
-                        <div className="muted small pad">
-                          {dockNotesQ.trim() ? "No notes match." : "No analyst notes yet. Add one from the preview inspector."}
-                        </div>
-                      )}
-                      {dockNotes.map((nt) => (
-                        <button
-                          key={nt.id}
-                          className="dock-note"
-                          onClick={() => openNote(nt)}
-                          title={nt.path ?? `node #${nt.node_id}`}
-                        >
-                          <span className="dock-note-path mono">{nt.path ?? `node #${nt.node_id}`}</span>
-                          <span className="dock-note-body">{nt.body}</span>
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="dock-section-title">
-                      <span>Case note</span>
-                      <button
-                        className="dock-link"
-                        onClick={() => showAnnotations("notes")}
-                        title="Edit the case note in Annotations > Notes"
-                      >
-                        Edit ▸
-                      </button>
-                    </div>
-                    <button
-                      className="dock-case-preview"
-                      onClick={() => showAnnotations("notes")}
-                      title="Open Annotations > Notes to edit the case note"
-                    >
-                      {caseNote.trim() ? (
-                        <span className="dock-note-body">{caseNote}</span>
-                      ) : (
-                        <span className="muted small">No case note yet. Click to add one in Notes.</span>
-                      )}
-                    </button>
-
-                    <div className="dock-section-title">
-                      <span>Artifacts</span>
-                    </div>
-                    <div className="dock-artifacts">
-                      <button
-                        className="dock-art-link"
-                        onClick={() => {
-                          setArtKind("email");
-                          setQuery("");
-                          setRawHit(null);
-                          setPanel("artifacts");
-                        }}
-                      >
-                        Email {artCounts.email !== null && <span className="count">{artCounts.email}</span>}
-                      </button>
-                      <button
-                        className="dock-art-link"
-                        onClick={() => {
-                          setArtKind("web");
-                          setQuery("");
-                          setRawHit(null);
-                          setPanel("artifacts");
-                        }}
-                      >
-                        Web {artCounts.web !== null && <span className="count">{artCounts.web}</span>}
-                      </button>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <button
-                  className="dock-head dock-collapsed-head"
-                  onClick={() => setDockOpen(true)}
-                  title="Expand notes dock"
-                  aria-expanded={false}
-                >
-                  <span className="dock-title">NOTES</span>
-                  <span className="muted small">
-                    {dockNotes.length} note{dockNotes.length === 1 ? "" : "s"} ▸
-                  </span>
-                </button>
-              )}
-            </div>
-
             <div className="side-foot">
               <div className="muted small">Forlite · local 127.0.0.1</div>
               <button className="btn small close-case-btn" onClick={() => void closeCase()} title="Close this case and return to the case landing page">
@@ -1382,8 +1108,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               <TimelineView events={timeline} onOpen={openEntry} seeInMain={seeInMain} openMenu={openMenu} />
             ) : centerMode === "artifacts" ? (
               <ArtifactsView
-                key={artKind}
-                initialKind={artKind}
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
