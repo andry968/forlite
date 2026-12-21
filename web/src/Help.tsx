@@ -66,14 +66,15 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         items: [
           "Newest modified first, with size and source; click a row to preview the file.",
           "Up / Down moves between rows and opens each file in the right preview pane; Enter opens the selected row.",
-          "Range filter: after drilling from Cluster, List shows only the range with a clear filter button.",
+          "Range filter: set From and To directly in the List toolbar and click Apply range; after drilling from Cluster the same filter is prefilled. Clear filter resets it.",
         ],
       },
       {
         sub: "Cluster",
         items: [
           "Timeline swimlane chart (not a histogram; histograms live in Overview): one horizontal lane per top-level folder over time.",
-          "Blocks show allocated/deleted file activity per time cell; hover for the cell range and counts.",
+          "The chart fills the available screen area and keeps a fixed minimum width per time cell; long ranges scroll horizontally inside the chart instead of shrinking, and many lanes scroll vertically.",
+          "Allocated blocks use the lane color (vivid, non-red) so each top-level folder is distinct; deleted blocks stay red. Hover shows the cell range and counts.",
           "Click a block to drill to List filtered to that cell's time range.",
         ],
       },

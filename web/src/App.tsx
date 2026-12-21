@@ -1040,6 +1040,11 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     setTimeline(null);
   }, []);
 
+  const setTimelineRangeFilter = useCallback((from: number, to: number) => {
+    setTimelineRange({ from, to });
+    setTimeline(null);
+  }, []);
+
   const clearTimelineRange = useCallback(() => {
     setTimelineRange(null);
     setTimeline(null);
@@ -1411,6 +1416,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 clusterErr={timelineClusterErr}
                 range={timelineRange}
                 onDrill={drillTimeline}
+                onRangeChange={setTimelineRangeFilter}
                 onClearRange={clearTimelineRange}
                 onOpen={openEntry}
                 seeInMain={seeInMain}

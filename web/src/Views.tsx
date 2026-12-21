@@ -147,6 +147,19 @@ function fmtBucketSecs(secs: number): string {
   return `${Math.round(secs / 60)}m`;
 }
 
+function toLocalInput(sec: number): string {
+  const d = new Date(sec * 1000);
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function fromLocalInput(v: string): number | null {
+  if (!v) return null;
+  const t = new Date(v).getTime();
+  if (!Number.isFinite(t)) return null;
+  return Math.floor(t / 1000);
+}
+
 function timeTicks(lo: number, hi: number): { t: number; label: string }[] {
   const out: { t: number; label: string }[] = [];
   const span = Math.max(1, hi - lo);
@@ -195,6 +208,23 @@ function timeTicks(lo: number, hi: number): { t: number; label: string }[] {
   return out;
 }
 
+// Vivid (non-red) lane colors so each top-level folder is easy to tell
+// apart. Deleted stays red (--chart-del).
+const LANE_COLORS = [
+  "#0ea5e9",
+  "#f59e0b",
+  "#8b5cf6",
+  "#10b981",
+  "#3b82f6",
+  "#f97316",
+  "#a855f7",
+  "#06b6d4",
+  "#84cc16",
+  "#14b8a6",
+  "#6366f1",
+  "#eab308",
+];
+
 function ClusterChart({
   data,
   onDrill,
@@ -207,50 +237,82 @@ function ClusterChart({
   const hi = data.max ?? lo + 1;
   const span = Math.max(1, hi - lo);
   const [tip, setTip] = useState<{ lane: number; cell: number; x: number; y: number } | null>(null);
-  const laneH = 26;
-  const axisH = 34;
-  const labelW = 190;
-  const plotL = 14;
-  const plotR = 16;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [lanes.length > 0]);
+
+  const labelW = 220;
+  const plotL = 18;
+  const plotR = 24;
+  const axisH = 40;
   const bucket = data.lane_bucket_secs || 86400;
   const columns = Math.max(1, Math.floor((hi - lo) / bucket) + 1);
-  const width = Math.max(720, Math.min(2800, columns * 10 + plotL + plotR));
-  const plotW = width - plotL - plotR;
+  const laneH =
+    lanes.length > 0
+      ? Math.max(30, Math.min(46, Math.floor(((box.h || 420) - axisH) / lanes.length)))
+      : 30;
+  const barH = Math.max(12, laneH - 10);
+  const availPlot = Math.max(320, (box.w || 900) - labelW - 2 - plotL - plotR);
+  const plotW = Math.max(availPlot, columns * 28 + 4);
+  const width = plotL + plotW + plotR;
   const height = lanes.length * laneH + axisH;
   const xOf = (t: number) => plotL + ((t - lo) / span) * plotW;
   const rawTicks = timeTicks(lo, hi);
-  const maxTicks = Math.max(3, Math.floor(plotW / 72));
+  const maxTicks = Math.max(3, Math.floor(plotW / 84));
   const tickStep = Math.max(1, Math.ceil(rawTicks.length / maxTicks));
   const ticks = rawTicks.filter((_, i) => i % tickStep === 0);
-  const barH = 14;
 
   return (
     <div className="cluster-chart-wrap">
       <div className="cluster-actions">
         <div className="tl-legend small">
-          <span><i className="tl-swatch alloc" /> allocated</span>
+          <span className="tl-legend-multi" aria-hidden="true">
+            {LANE_COLORS.slice(0, 6).map((c) => (
+              <i key={c} style={{ background: c }} />
+            ))}
+          </span>
+          <span>allocated (color per folder)</span>
           <span><i className="tl-swatch del" /> deleted</span>
         </div>
         <div className="spacer" />
-        <span className="muted small">Click a block to drill to List · each lane is a top-level folder</span>
+        <span className="muted small">
+          Click a block to drill to List · each lane is a top-level folder · scroll horizontally when the range is long
+        </span>
       </div>
       {lanes.length === 0 ? (
         <div className="muted pad">No dated files to cluster.</div>
       ) : (
-        <div className="cluster-lane-scroll">
+        <div className="cluster-lane-scroll" ref={scrollRef}>
           <div className="cluster-lane-grid" style={{ width: labelW + width }}>
             <div className="cluster-lane-labels" style={{ width: labelW }}>
-              {lanes.map((l, li) => (
-                <div
-                  key={l.key}
-                  className={"cluster-lane-label" + (tip?.lane === li ? " active" : "")}
-                  style={{ height: laneH }}
-                  title={`${l.label} · ${l.total.toLocaleString()} files`}
-                >
-                  <span className="cl-lane-name">{l.label}</span>
-                  <span className="cl-lane-count">({l.total.toLocaleString()})</span>
-                </div>
-              ))}
+              {lanes.map((l, li) => {
+                const laneColor = LANE_COLORS[li % LANE_COLORS.length];
+                return (
+                  <div
+                    key={l.key}
+                    className={"cluster-lane-label" + (tip?.lane === li ? " active" : "")}
+                    style={{ height: laneH, borderLeftColor: laneColor }}
+                    title={`${l.label} · ${l.total.toLocaleString()} files`}
+                  >
+                    <span className="cl-lane-dot" style={{ background: laneColor }} aria-hidden="true" />
+                    <span className="cl-lane-name">{l.label}</span>
+                    <span className="cl-lane-count">({l.total.toLocaleString()})</span>
+                  </div>
+                );
+              })}
               <div className="cluster-lane-axis-spacer" style={{ height: axisH }} />
             </div>
             <svg
@@ -272,64 +334,78 @@ function ClusterChart({
                   height={laneH}
                 />
               ))}
+              {lanes.map((_, li) => (
+                <line
+                  key={`sep-${li}`}
+                  className="cl-lane-sep"
+                  x1={0}
+                  y1={(li + 1) * laneH}
+                  x2={width}
+                  y2={(li + 1) * laneH}
+                />
+              ))}
               {ticks.map((tk) => {
                 const x = xOf(tk.t);
                 return (
                   <g key={`tick-${tk.t}`}>
                     <line className="cl-grid-line" x1={x} y1={0} x2={x} y2={lanes.length * laneH} />
-                    <text className="cl-axis-label" x={x} y={lanes.length * laneH + 16} textAnchor="middle">
+                    <text className="cl-axis-label" x={x} y={lanes.length * laneH + 18} textAnchor="middle">
                       {tk.label}
                     </text>
                   </g>
                 );
               })}
-              {lanes.map((l, li) => (
-                <g key={`lane-${l.key}`}>
-                  {l.cells.map((c, ci) => {
-                    const x1 = xOf(c.start);
-                    const x2 = xOf(Math.min(c.end, hi));
-                    const w = Math.max(2, x2 - x1);
-                    const y = li * laneH + (laneH - barH) / 2;
-                    const delW = c.total > 0 ? w * (c.deleted / c.total) : 0;
-                    const allocW = Math.max(0, w - delW);
-                    const active = tip?.lane === li && tip?.cell === ci;
-                    return (
-                      <g
-                        key={`cell-${c.start}`}
-                        className="cl-cell-g"
-                        onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
-                        onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
-                        onClick={() => {
-                          setTip(null);
-                          onDrill(c.start, c.end);
-                        }}
-                      >
-                        <rect x={x1} y={li * laneH} width={w} height={laneH} fill="transparent" />
-                        {allocW > 0 && (
-                          <rect
-                            className={"cl-cell alloc" + (active ? " active" : "")}
-                            x={x1}
-                            y={y}
-                            width={allocW}
-                            height={barH}
-                            rx={2}
-                          />
-                        )}
-                        {delW > 0 && (
-                          <rect
-                            className={"cl-cell del" + (active ? " active" : "")}
-                            x={x1 + allocW}
-                            y={y}
-                            width={Math.max(1, delW)}
-                            height={barH}
-                            rx={2}
-                          />
-                        )}
-                      </g>
-                    );
-                  })}
-                </g>
-              ))}
+              {lanes.map((l, li) => {
+                const laneColor = LANE_COLORS[li % LANE_COLORS.length];
+                return (
+                  <g key={`lane-${l.key}`}>
+                    {l.cells.map((c, ci) => {
+                      const x1 = xOf(c.start);
+                      const x2 = xOf(Math.min(c.end, hi));
+                      const w = Math.max(2, x2 - x1 - 1);
+                      const y = li * laneH + (laneH - barH) / 2;
+                      const delW = c.total > 0 ? w * (c.deleted / c.total) : 0;
+                      const allocW = Math.max(0, w - delW);
+                      const active = tip?.lane === li && tip?.cell === ci;
+                      return (
+                        <g
+                          key={`cell-${c.start}`}
+                          className="cl-cell-g"
+                          onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                          onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                          onClick={() => {
+                            setTip(null);
+                            onDrill(c.start, c.end);
+                          }}
+                        >
+                          <rect x={x1} y={li * laneH} width={w} height={laneH} fill="transparent" />
+                          {allocW > 0 && (
+                            <rect
+                              className={"cl-cell alloc" + (active ? " active" : "")}
+                              x={x1}
+                              y={y}
+                              width={allocW}
+                              height={barH}
+                              rx={2}
+                              style={{ fill: laneColor }}
+                            />
+                          )}
+                          {delW > 0 && (
+                            <rect
+                              className={"cl-cell del" + (active ? " active" : "")}
+                              x={x1 + allocW}
+                              y={y}
+                              width={Math.max(1, delW)}
+                              height={barH}
+                              rx={2}
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
               <line
                 className="cl-axis"
                 x1={plotL}
@@ -358,6 +434,7 @@ function ClusterChart({
     </div>
   );
 }
+
 
 // Up/Down/Enter navigation for list panels (Timeline List, Artifacts,
 // Annotations, Triage). Rows are plain rendered DOM, so query the active
@@ -429,6 +506,7 @@ export function TimelineView({
   clusterErr,
   range,
   onDrill,
+  onRangeChange,
   onClearRange,
   onOpen,
   seeInMain,
@@ -443,6 +521,7 @@ export function TimelineView({
   clusterErr: string | null;
   range: { from: number; to: number } | null;
   onDrill: (from: number, to: number) => void;
+  onRangeChange: (from: number, to: number) => void;
   onClearRange: () => void;
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
@@ -450,6 +529,19 @@ export function TimelineView({
   kbdActive: boolean;
 }) {
   useDomListNav(kbdActive && mode === "list", '[data-scope="timeline"] .row');
+  const [fromInput, setFromInput] = useState(range ? toLocalInput(range.from) : "");
+  const [toInput, setToInput] = useState(range ? toLocalInput(range.to) : "");
+  useEffect(() => {
+    setFromInput(range ? toLocalInput(range.from) : "");
+    setToInput(range ? toLocalInput(range.to) : "");
+  }, [range?.from, range?.to]);
+  const applyFrom = fromLocalInput(fromInput);
+  const applyTo = fromLocalInput(toInput);
+  const rangeValid = applyFrom != null && applyTo != null && applyFrom <= applyTo;
+  const applyRange = () => {
+    if (applyFrom == null || applyTo == null || applyFrom > applyTo) return;
+    onRangeChange(applyFrom, applyTo);
+  };
   const toNode = (ev: TimelineEvent): Node => ({
     id: ev.node_id,
     inode: ev.inode,
@@ -488,15 +580,49 @@ export function TimelineView({
           </button>
         </div>
         <div className="spacer" />
-        {mode === "list" && range && (
-          <>
-            <span className="range-chip" title="Timeline is filtered by a Cluster bucket">
-              Range: <b className="mono">{fmtTime(range.from)} → {fmtTime(range.to)}</b>
-            </span>
-            <button className="btn small" onClick={onClearRange}>
-              Clear filter
+        {mode === "list" && (
+          <div className="tl-range">
+            <label className="tl-range-field">
+              <span className="muted small">From</span>
+              <input
+                className="input tl-date"
+                type="datetime-local"
+                step={1}
+                value={fromInput}
+                onChange={(e) => setFromInput(e.target.value)}
+                aria-label="Timeline range from"
+              />
+            </label>
+            <label className="tl-range-field">
+              <span className="muted small">To</span>
+              <input
+                className="input tl-date"
+                type="datetime-local"
+                step={1}
+                value={toInput}
+                onChange={(e) => setToInput(e.target.value)}
+                aria-label="Timeline range to"
+              />
+            </label>
+            <button
+              className="btn small btn-primary"
+              onClick={applyRange}
+              disabled={!rangeValid}
+              title={rangeValid ? "Filter the list to this time range" : "Enter From and To, with From before To"}
+            >
+              Apply range
             </button>
-          </>
+            {range && (
+              <>
+                <span className="range-chip" title="Timeline is filtered by a time range">
+                  Range: <b className="mono">{fmtTime(range.from)} → {fmtTime(range.to)}</b>
+                </span>
+                <button className="btn small" onClick={onClearRange}>
+                  Clear filter
+                </button>
+              </>
+            )}
+          </div>
         )}
         {mode === "cluster" && (
           <span className="muted small">Event Cluster · one lane per top-level folder over time</span>
@@ -2156,14 +2282,6 @@ export function OverviewView({
       : selectedSource?.path ?? `Source #${sourceFilter}`;
 
   const errorSources = data.source_states.filter((s) => s.state === "error");
-  const triageItems = [
-    { key: "flags", label: "flags", count: data.triage.flags },
-    { key: "suspicious", label: "suspicious", count: data.triage.suspicious },
-    { key: "deleted", label: "deleted", count: data.triage.deleted_files },
-    { key: "mismatch", label: "mismatch", count: data.triage.mismatch },
-    { key: "encrypted", label: "encrypted", count: data.triage.encrypted },
-    { key: "interesting", label: "interesting", count: data.triage.interesting },
-  ];
 
   if (data.sources === 0) {
     return (
@@ -2269,17 +2387,11 @@ export function OverviewView({
       </div>
 
       <div className="kpi-row kpi-row-6">
-        <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
-          <label>Sources</label><b>{data.sources}</b>
-        </button>
-        <button className="kpi clickable" onClick={() => onGoto("main")} title="Open Main">
-          <label>Volumes</label><b>{data.volumes}</b>
-        </button>
+        <div className="kpi"><label>Sources</label><b>{data.sources}</b></div>
+        <div className="kpi"><label>Volumes</label><b>{data.volumes}</b></div>
         <div className="kpi"><label>Entries</label><b>{data.entries.toLocaleString()}</b></div>
         <div className="kpi"><label>Files</label><b>{data.files.toLocaleString()}</b></div>
-        <button className="kpi clickable" onClick={() => onGoto("timeline")} title="Open Timeline">
-          <label>Deleted</label><b>{data.deleted.toLocaleString()}</b>
-        </button>
+        <div className="kpi"><label>Deleted</label><b>{data.deleted.toLocaleString()}</b></div>
         <div className="kpi"><label>Size</label><b>{fmtSize(data.bytes)}</b></div>
       </div>
 
@@ -2483,7 +2595,10 @@ export function OverviewView({
         </section>
 
         <section className="ov-card">
-          <h3>Tags <span className="muted small">{data.tag_count}</span></h3>
+          <h3>
+            Tags <span className="muted small">{data.tag_count}</span>
+            <button className="btn small ov-head-btn" onClick={() => onGoto("annotations", "tags")}>Open Tags</button>
+          </h3>
           {data.tags_by_label.length > 0 && (
             <div className="ov-chips">
               {data.tags_by_label.slice(0, 12).map((t) => (
@@ -2524,40 +2639,6 @@ export function OverviewView({
               ))}
             </div>
           )}
-        </section>
-
-        <section className="ov-card">
-          <h3>Triage summary</h3>
-          {!data.triage.ran ? (
-            <div className="muted small pad">
-              Triage has not run yet. <button className="btn small" onClick={() => onGoto("triage")}>Open Triage</button>
-            </div>
-          ) : (
-            <>
-              <div className="ov-triage-chips">
-                {triageItems.map((it) => (
-                  <button
-                    key={it.key}
-                    className={"ov-pill" + (it.count > 0 ? ` tone-${it.key}` : " zero")}
-                    onClick={() => onGoto("triage")}
-                    title={`Open Triage: ${it.label}`}
-                  >
-                    <b>{it.count.toLocaleString()}</b>
-                    <span>{it.label}</span>
-                  </button>
-                ))}
-              </div>
-              {data.triage.notes.length > 0 && (
-                <div className="triage-notes">
-                  {data.triage.notes.slice(0, 4).map((n, i) => <div key={i} className="note">{n}</div>)}
-                </div>
-              )}
-            </>
-          )}
-          <div className="ov-actions">
-            <button className="btn small" onClick={() => onGoto("artifacts")}>Open Artifacts</button>
-            <button className="btn small" onClick={() => onGoto("report")}>Open Report</button>
-          </div>
         </section>
 
         <section className="ov-card">

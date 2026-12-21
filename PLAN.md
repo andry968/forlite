@@ -1066,23 +1066,101 @@ Rincian desain di 6.10. Scope inti:
       PDF/ZIP di ekstrak; preview di UI; export ke temp folder; cleanup; verifikasi
       tidak menyentuh evidence asli. Tanpa PhotoRec.
 
-### M12 — MCP server / AI agent bridge
+### M12 — MCP server / AI agent bridge (desain disetujui, implementasi next session)
 
-Opsional; tidak memblokir M5–Mx. Tujuan: Forlite bisa dipakai AI agent lewat
-Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
+Tujuan: Forlite dipakai AI agent lewat Model Context Protocol. Agent hanya
+terhubung ke **case yang sedang terbuka**, bukan semua case. Evidence tetap
+read-only; tool tulis hanya mengubah data analis di case DB. Tetap offline dan
+hanya loopback.
 
-- Server MCP lokal terpisah (mis. `crates/formcp` binary `forlite-mcp`,
-  stdio dan/atau HTTP lokal dengan token sesi yang sama); reuse `forcore`/API,
-  tidak pernah bind ke non-loopback.
-- Tools read-only awal: daftar/buka case yang sudah ada (opt-in), state/
-  sources, tree, search nama/isi, timeline, overview, triage, report JSON,
-  baca node (text/hex/strings/metadata), tags/notes, daftar artifacts
-  (email/web/deleted/carved) bila M9/M10/M11 ada.
-- Tidak ada tool yang menulis evidence atau membocorkan passphrase/kunci;
-  operasi tulis (tambah tag/catatan) opsional + opt-in eksplisit; output
-  dibatasi ukuran dan rahasia diredaksi; audit log lokal untuk tool call.
-- Resource/prompt MCP untuk ringkasan case + dokumentasi tool; diuji dengan
-  MCP client lokal; tetap offline.
+**Arsitektur Rust**
+- Crate baru `crates/formcp`, binary `forlite-mcp`. Library: `rmcp` (SDK MCP
+  resmi Rust), `tokio`, `serde`, `reqwest`, `anyhow`, `tracing`.
+- Transport v1: **stdio** saja. Tidak membuka port baru dan tidak bind ke
+  non-loopback.
+- Data diambil lewat API `forserver` di `127.0.0.1` dengan token sesi. Saat
+  case dibuka, `forserver` menulis runtime file `~/.forlite/active.json`
+  (chmod 600) berisi port, token, pid, `case_id`, dan `case_path`. Saat case
+  ditutup, file dihapus/diperbarui.
+- `forlite-mcp` membaca runtime file itu (opsi `--state-file` / env
+  `FORLITE_STATE_FILE`). **Tidak ada parameter `case_id`** di tool/resources.
+  Tidak ada tool list/open/close case. Kalau tidak ada case terbuka, semua
+  tool membalas error yang jelas. Kalau case ditutup saat MCP berjalan,
+  panggilan berikutnya gagal sampai case dibuka lagi.
+- Modul: `main.rs`, `transport.rs`, `tools.rs`, `resources.rs`, `prompts.rs`,
+  `audit.rs`, `install.rs`.
+- Tool tulis **auto-allow** (selalu terdaftar, tanpa flag opt-in) karena hanya
+  menyentuh tag/catatan analis, bukan evidence. Tetap tidak ada tool unlock
+  LUKS, export, delete source, carve, atau write ke evidence.
+
+**Tools read-only**
+
+| Tool | Fungsi | Input utama | Balasan |
+|---|---|---|---|
+| `case_state` | Info case terbuka, versi, status indexing, jumlah source | — | JSON state case |
+| `list_sources` | Daftar source dan volume, fs type, jumlah entry/deleted, status LUKS | — | daftar source + volume |
+| `get_overview` | Ringkasan case: KPI, tipe file, ukuran, histogram per volume, file terbesar/terbaru, ringkasan triage | `source_id?` | JSON overview |
+| `list_tree` | Isi satu folder | `volume_id`, `path="/"`, `limit=200` | entry: nama, kind, size, mtime, deleted |
+| `get_file_info` | Metadata satu file: ukuran, waktu, mode, uid/gid, deleted | `volume_id`, `path` | JSON file info |
+| `search_names` | Cari nama/path file | `q`, `limit<=200` | daftar node + path |
+| `search_content` | Cari isi file lewat FTS5 | `q`, `limit<=200` | daftar node + snippet |
+| `read_text` | Baca isi file teks | `volume_id`, `path`, `offset?`, `max_bytes<=65536` | teks + flag truncated |
+| `read_hex` | Hex dump sebagian file | `volume_id`, `path`, `offset`, `length<=4096` | hex + ASCII |
+| `get_strings` | Ambil string dari file | `volume_id`, `path`, `limit<=200` | daftar string |
+| `timeline` | Event timeline (mtime) | `from?`, `to?`, `deleted?`, `limit<=200` | event: waktu, path, size, source |
+| `timeline_cluster` | Ringkasan swimlane cluster | `source_id?` | lane + sel waktu |
+| `list_tags` | Semua tag analis | `label?`, `node_id?` | tag + path/node |
+| `list_notes` | Catatan analis | `q?`, `limit<=200` | catatan + path/node |
+| `list_artifacts` | Artifacts: email, web, deleted, carved | `type`, `subtype?`, `q?`, `source_id?`, `limit<=100` | daftar artifact + source path |
+| `read_email` | Baca pesan email dari satu file EML/MBOX | `volume_id`, `path`, `limit<=50` | pesan + attachment |
+| `run_triage` | Jalankan triage read-only | `quick=true`, `source_id?` | flags, suspicious, mismatch, encrypted, interesting, deleted |
+| `grep_raw` | Raw scan byte volume (Aho-Corasick) | `pattern`/`patterns`, `limit<=100` | hit offset + context |
+| `get_report` | Ambil report case | `format="json"|"markdown"|"html"` | report |
+
+**Tools tulis (auto-allow)**
+
+| Tool | Fungsi | Input |
+|---|---|---|
+| `add_tag` | Tambah tag ke node | `node_id`, `label` |
+| `add_note` | Tambah catatan analis | `node_id`, `body` |
+| `delete_note` | Hapus catatan | `note_id` |
+
+**Resources & prompts**
+- Resource: `forlite://case/summary`, `forlite://case/state`,
+  `forlite://case/sources`, `forlite://case/overview`,
+  `forlite://case/triage`, `forlite://case/timeline-cluster`,
+  `forlite://case/notes`, template `forlite://case/tree/{volume_id}`.
+- Prompt: `triage_case`, `timeline_summary`, `artifact_review`, `find_flag`.
+
+**Batas, keamanan, audit**
+- Batas output: list 200 (maks 500), teks 64 KB, hex 4 KB; hasil yang dipotong
+  memberi flag `truncated`. Tool berat (`grep_raw`, `run_triage`, `read_text`)
+  dibatasi keras.
+- Tool tidak menerima/mengembalikan passphrase atau kunci LUKS. Evidence tidak
+  pernah ditulis.
+- Audit log JSONL di folder case (`mcp_audit.jsonl`): waktu, nama tool, argumen
+  tanpa rahasia, ukuran hasil, durasi, status.
+
+**Sekali klik Run MCP + auto-connect ke harness**
+- Tombol/dialog MCP di UI menampilkan status server + case terbuka, mendeteksi
+  harness yang terpasang, lalu satu tombol **Install & connect** menulis/merge
+  entri `forlite` saja: Claude Code, Claude Desktop, Cursor, Codex, OpenCode,
+  hermes-agent, dan pi (path config dideteksi saat implementasi).
+- Setiap perubahan config: backup file lama, atomic write, idempoten; dialog
+  menampilkan file yang diedit. Tombol **Disconnect** menghapus entri `forlite`
+  saja.
+- Fallback manual selalu ada: command stdio `forlite-mcp --state-file
+  ~/.forlite/active.json` dan snippet JSON/TOML siap copy, plus
+  `forlite-mcp print-config` untuk harness yang tidak dikenali.
+- Config stdio: command `forlite-mcp`, env `FORLITE_STATE_FILE` (default
+  `~/.forlite/active.json`).
+
+**Test yang direncanakan**
+- `crates/formcp` unit/integration dengan case sintetis dan MCP stdio client
+  lokal (tanpa tool eksternal): binding ke case terbuka, error saat tidak ada
+  case, batas output/truncated, tool tulis hanya mengubah tag/note di case DB,
+  audit log, dan merge/backup config harness di temp dir.
+- Tetap offline dan hanya loopback.
 
 ### M13 — Tauri desktop app (setelah MX, sebelum Mx)
 
