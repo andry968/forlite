@@ -448,6 +448,21 @@ export type ClusterBucket = {
   deleted: number;
   total: number;
 };
+export type ClusterCell = {
+  start: number;
+  end: number;
+  allocated: number;
+  deleted: number;
+  total: number;
+};
+export type ClusterLane = {
+  key: string;
+  label: string;
+  allocated: number;
+  deleted: number;
+  total: number;
+  cells: ClusterCell[];
+};
 export type TimelineCluster = {
   generated_at: number;
   source_id?: number | null;
@@ -456,8 +471,10 @@ export type TimelineCluster = {
   min: number | null;
   max: number | null;
   bucket_secs: number;
+  lane_bucket_secs: number;
   dated_files: number;
   buckets: ClusterBucket[];
+  lanes: ClusterLane[];
   notes: string[];
 };
 

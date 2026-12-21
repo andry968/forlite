@@ -29,6 +29,20 @@ export const SHORTCUTS: ShortcutDef[] = [
     note: "Not active while typing in an input.",
   },
   {
+    id: "nav.list",
+    group: "Navigation",
+    keys: "↑ / ↓",
+    label: "Move the selection in the active list (Main tree, Timeline List, Artifacts, Annotations, Triage)",
+    note: "Files open in the right preview pane as you move. Folders in the Main tree are selected only.",
+  },
+  {
+    id: "nav.open",
+    group: "Navigation",
+    keys: "Enter",
+    label: "Open the selected row, or expand/collapse the selected folder in the Main tree",
+    note: "Not active while typing in an input.",
+  },
+  {
     id: "nav.add",
     group: "Navigation",
     keys: "Ctrl+O",

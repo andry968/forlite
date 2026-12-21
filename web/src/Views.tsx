@@ -140,19 +140,59 @@ export function SearchView({
 
 // ---------------- Timeline ----------------
 
-function clusterTick(start: number, bucketSecs: number) {
-  const d = new Date(start * 1000);
+function fmtBucketSecs(secs: number): string {
+  if (!secs || secs <= 0) return "—";
+  if (secs % 86400 === 0) return `${secs / 86400}d`;
+  if (secs % 3600 === 0) return `${secs / 3600}h`;
+  return `${Math.round(secs / 60)}m`;
+}
+
+function timeTicks(lo: number, hi: number): { t: number; label: string }[] {
+  const out: { t: number; label: string }[] = [];
+  const span = Math.max(1, hi - lo);
   const p = (x: number) => String(x).padStart(2, "0");
-  if (bucketSecs <= 3600) {
-    return { main: `${p(d.getHours())}:00`, sub: `${p(d.getMonth() + 1)}-${p(d.getDate())}` };
+  const start = new Date(lo * 1000);
+  const end = new Date(hi * 1000);
+  if (span > 3 * 365 * 86400) {
+    for (let y = start.getFullYear(); y <= end.getFullYear(); y++) {
+      const t = Math.floor(new Date(y, 0, 1).getTime() / 1000);
+      if (t >= lo && t <= hi) out.push({ t, label: String(y) });
+    }
+    if (out.length === 0) out.push({ t: lo, label: String(start.getFullYear()) });
+    return out;
   }
-  if (bucketSecs <= 86400) {
-    return { main: `${p(d.getMonth() + 1)}-${p(d.getDate())}`, sub: String(d.getFullYear()).slice(2) };
+  if (span > 120 * 86400) {
+    const stepM = span > 2 * 365 * 86400 ? 3 : 1;
+    const d = new Date(start.getFullYear(), start.getMonth(), 1);
+    for (let guard = 0; guard < 600 && d.getTime() / 1000 <= hi; guard++) {
+      const t = Math.floor(d.getTime() / 1000);
+      if (t >= lo) out.push({ t, label: `${String(d.getFullYear()).slice(2)}-${p(d.getMonth() + 1)}` });
+      d.setMonth(d.getMonth() + stepM);
+    }
+    return out;
   }
-  return {
-    main: `${String(d.getFullYear()).slice(2)}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
-    sub: "",
-  };
+  if (span > 2 * 86400) {
+    const days = Math.ceil(span / 86400);
+    const stepD = Math.max(1, Math.ceil(days / 12));
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    for (let guard = 0; guard < 600 && d.getTime() / 1000 <= hi; guard++) {
+      const t = Math.floor(d.getTime() / 1000);
+      if (t >= lo) out.push({ t, label: `${p(d.getMonth() + 1)}-${p(d.getDate())}` });
+      d.setDate(d.getDate() + stepD);
+    }
+    return out;
+  }
+  const hours = Math.ceil(span / 3600);
+  const stepH = Math.max(1, Math.ceil(hours / 12));
+  const d = new Date(lo * 1000);
+  d.setMinutes(0, 0, 0);
+  for (let guard = 0; guard < 600 && d.getTime() / 1000 <= hi; guard++) {
+    const t = Math.floor(d.getTime() / 1000);
+    if (t >= lo) out.push({ t, label: `${p(d.getHours())}:00` });
+    d.setHours(d.getHours() + stepH);
+  }
+  if (out.length === 0) out.push({ t: lo, label: `${p(start.getHours())}:${p(start.getMinutes())}` });
+  return out;
 }
 
 function ClusterChart({
@@ -162,51 +202,27 @@ function ClusterChart({
   data: TimelineCluster;
   onDrill: (from: number, to: number) => void;
 }) {
-  const n = data.buckets.length;
-  const [brush, setBrush] = useState<{ i0: number; i1: number } | null>(null);
-  const [drag, setDrag] = useState<{ start: number; moved: boolean } | null>(null);
-  const dragRef = useRef(drag);
-  dragRef.current = drag;
-  const [tip, setTip] = useState<{ i: number; x: number; y: number } | null>(null);
-
-  useEffect(() => {
-    if (!drag) return;
-    const up = () => {
-      const d = dragRef.current;
-      if (!d) return;
-      if (!d.moved) {
-        const b = data.buckets[d.start];
-        setBrush(null);
-        setDrag(null);
-        if (b) onDrill(b.start, b.end);
-      } else {
-        setDrag(null);
-      }
-    };
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    return () => {
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-    };
-  }, [drag, data, onDrill]);
-
-  const padL = 50;
-  const padR = 14;
-  const padT = 14;
-  const plotH = 190;
-  const padB = 42;
-  const plotW = Math.max(640, n * 30);
-  const step = plotW / Math.max(1, n);
-  const barW = Math.min(26, Math.max(8, step - 6));
-  const width = padL + plotW + padR;
-  const height = padT + plotH + padB;
-  const max = Math.max(1, ...data.buckets.map((b) => b.total));
-  const base = padT + plotH;
-  const labelEvery = Math.max(1, Math.ceil(n / 12));
-  const sel = brush ? data.buckets.slice(brush.i0, brush.i1 + 1) : [];
-  const selFrom = sel[0]?.start;
-  const selTo = sel[sel.length - 1]?.end;
+  const lanes = data.lanes ?? [];
+  const lo = data.min ?? 0;
+  const hi = data.max ?? lo + 1;
+  const span = Math.max(1, hi - lo);
+  const [tip, setTip] = useState<{ lane: number; cell: number; x: number; y: number } | null>(null);
+  const laneH = 26;
+  const axisH = 34;
+  const labelW = 190;
+  const plotL = 14;
+  const plotR = 16;
+  const bucket = data.lane_bucket_secs || 86400;
+  const columns = Math.max(1, Math.floor((hi - lo) / bucket) + 1);
+  const width = Math.max(720, Math.min(2800, columns * 10 + plotL + plotR));
+  const plotW = width - plotL - plotR;
+  const height = lanes.length * laneH + axisH;
+  const xOf = (t: number) => plotL + ((t - lo) / span) * plotW;
+  const rawTicks = timeTicks(lo, hi);
+  const maxTicks = Math.max(3, Math.floor(plotW / 72));
+  const tickStep = Math.max(1, Math.ceil(rawTicks.length / maxTicks));
+  const ticks = rawTicks.filter((_, i) => i % tickStep === 0);
+  const barH = 14;
 
   return (
     <div className="cluster-chart-wrap">
@@ -216,106 +232,193 @@ function ClusterChart({
           <span><i className="tl-swatch del" /> deleted</span>
         </div>
         <div className="spacer" />
-        {brush && selFrom !== undefined && selTo !== undefined ? (
-          <>
-            <span className="range-chip">
-              Selected: <b className="mono">{fmtTime(selFrom)} → {fmtTime(selTo)}</b> ({sel.length} bucket{sel.length === 1 ? "" : "s"})
-            </span>
-            <button
-              className="btn small btn-primary"
-              onClick={() => {
-                const from = selFrom;
-                const to = selTo;
-                setBrush(null);
-                onDrill(from, to);
-              }}
+        <span className="muted small">Click a block to drill to List · each lane is a top-level folder</span>
+      </div>
+      {lanes.length === 0 ? (
+        <div className="muted pad">No dated files to cluster.</div>
+      ) : (
+        <div className="cluster-lane-scroll">
+          <div className="cluster-lane-grid" style={{ width: labelW + width }}>
+            <div className="cluster-lane-labels" style={{ width: labelW }}>
+              {lanes.map((l, li) => (
+                <div
+                  key={l.key}
+                  className={"cluster-lane-label" + (tip?.lane === li ? " active" : "")}
+                  style={{ height: laneH }}
+                  title={`${l.label} · ${l.total.toLocaleString()} files`}
+                >
+                  <span className="cl-lane-name">{l.label}</span>
+                  <span className="cl-lane-count">({l.total.toLocaleString()})</span>
+                </div>
+              ))}
+              <div className="cluster-lane-axis-spacer" style={{ height: axisH }} />
+            </div>
+            <svg
+              className="cluster-lane-svg"
+              width={width}
+              height={height}
+              viewBox={`0 0 ${width} ${height}`}
+              role="img"
+              aria-label="Timeline event cluster lanes"
+              onMouseLeave={() => setTip(null)}
             >
-              Drill selection
-            </button>
-            <button className="btn small" onClick={() => setBrush(null)}>
-              Reset
-            </button>
-          </>
-        ) : (
-          <span className="muted small">Click a bucket to drill to List · drag across buckets to select a range</span>
-        )}
-      </div>
-      <div className="cluster-scroll">
-        <svg
-          className="cluster-svg"
-          width={width}
-          height={height}
-          viewBox={`0 0 ${width} ${height}`}
-          role="img"
-          aria-label="Timeline event cluster chart"
-          onMouseLeave={() => setTip(null)}
-        >
-          <line x1={padL} y1={base} x2={padL + plotW} y2={base} className="cl-axis" />
-          <line x1={padL} y1={padT} x2={padL} y2={base} className="cl-axis" />
-          <text x={padL - 8} y={padT + 8} textAnchor="end" className="cl-label">{max.toLocaleString()}</text>
-          <text x={padL - 8} y={base} textAnchor="end" className="cl-label">0</text>
-          {brush && brush.i1 >= brush.i0 && (
-            <rect
-              className="cl-brush"
-              x={padL + brush.i0 * step}
-              y={padT}
-              width={(brush.i1 - brush.i0 + 1) * step}
-              height={plotH}
-            />
-          )}
-          {data.buckets.map((b, i) => {
-            const x0 = padL + i * step;
-            const x = x0 + (step - barW) / 2;
-            const totalH = (b.total / max) * plotH;
-            const allocH = b.total > 0 ? (b.allocated / b.total) * totalH : 0;
-            const delH = totalH - allocH;
-            const tick = clusterTick(b.start, data.bucket_secs);
-            const show = n <= 16 || i % labelEvery === 0 || i === n - 1;
-            const inBrush = brush && i >= brush.i0 && i <= brush.i1;
-            return (
-              <g
-                key={b.start}
-                className={"cl-bar-g" + (inBrush ? " selected" : "")}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  setDrag({ start: i, moved: false });
-                  setBrush({ i0: i, i1: i });
-                }}
-                onPointerEnter={() => {
-                  const d = dragRef.current;
-                  if (!d) return;
-                  const moved = d.moved || d.start !== i;
-                  setDrag({ start: d.start, moved });
-                  setBrush({ i0: Math.min(d.start, i), i1: Math.max(d.start, i) });
-                }}
-                onMouseMove={(e) => setTip({ i, x: e.clientX, y: e.clientY })}
-                onMouseLeave={() => setTip((t) => (t && t.i === i ? null : t))}
-              >
-                <rect x={x0} y={padT} width={step} height={plotH} fill="transparent" />
-                {delH > 0 && <rect className="cl-seg del" x={x} y={base - allocH - delH} width={barW} height={delH} rx={1} />}
-                {allocH > 0 && <rect className="cl-seg alloc" x={x} y={base - allocH} width={barW} height={allocH} rx={1} />}
-                {totalH > 0 && <rect x={x} y={base - totalH} width={barW} height={totalH} fill="transparent" stroke="var(--line-soft)" rx={1} />}
-                {show && (
-                  <>
-                    <text x={x0 + step / 2} y={base + 16} textAnchor="middle" className="cl-label main">{tick.main}</text>
-                    {tick.sub && <text x={x0 + step / 2} y={base + 28} textAnchor="middle" className="cl-label sub">{tick.sub}</text>}
-                  </>
-                )}
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      {tip && data.buckets[tip.i] && (
+              {lanes.map((_, li) => (
+                <rect
+                  key={`bg-${li}`}
+                  className={"cl-lane-bg" + (li % 2 ? " alt" : "")}
+                  x={0}
+                  y={li * laneH}
+                  width={width}
+                  height={laneH}
+                />
+              ))}
+              {ticks.map((tk) => {
+                const x = xOf(tk.t);
+                return (
+                  <g key={`tick-${tk.t}`}>
+                    <line className="cl-grid-line" x1={x} y1={0} x2={x} y2={lanes.length * laneH} />
+                    <text className="cl-axis-label" x={x} y={lanes.length * laneH + 16} textAnchor="middle">
+                      {tk.label}
+                    </text>
+                  </g>
+                );
+              })}
+              {lanes.map((l, li) => (
+                <g key={`lane-${l.key}`}>
+                  {l.cells.map((c, ci) => {
+                    const x1 = xOf(c.start);
+                    const x2 = xOf(Math.min(c.end, hi));
+                    const w = Math.max(2, x2 - x1);
+                    const y = li * laneH + (laneH - barH) / 2;
+                    const delW = c.total > 0 ? w * (c.deleted / c.total) : 0;
+                    const allocW = Math.max(0, w - delW);
+                    const active = tip?.lane === li && tip?.cell === ci;
+                    return (
+                      <g
+                        key={`cell-${c.start}`}
+                        className="cl-cell-g"
+                        onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                        onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                        onClick={() => {
+                          setTip(null);
+                          onDrill(c.start, c.end);
+                        }}
+                      >
+                        <rect x={x1} y={li * laneH} width={w} height={laneH} fill="transparent" />
+                        {allocW > 0 && (
+                          <rect
+                            className={"cl-cell alloc" + (active ? " active" : "")}
+                            x={x1}
+                            y={y}
+                            width={allocW}
+                            height={barH}
+                            rx={2}
+                          />
+                        )}
+                        {delW > 0 && (
+                          <rect
+                            className={"cl-cell del" + (active ? " active" : "")}
+                            x={x1 + allocW}
+                            y={y}
+                            width={Math.max(1, delW)}
+                            height={barH}
+                            rx={2}
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              ))}
+              <line
+                className="cl-axis"
+                x1={plotL}
+                y1={lanes.length * laneH}
+                x2={width - plotR}
+                y2={lanes.length * laneH}
+              />
+            </svg>
+          </div>
+        </div>
+      )}
+      {tip && lanes[tip.lane]?.cells[tip.cell] && (
         <div className="cluster-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
-          <div className="mono">{fmtTime(data.buckets[tip.i].start)} → {fmtTime(data.buckets[tip.i].end)}</div>
-          <div><b>{data.buckets[tip.i].total.toLocaleString()}</b> events · {data.buckets[tip.i].allocated.toLocaleString()} allocated · {data.buckets[tip.i].deleted.toLocaleString()} deleted</div>
-          <div className="muted small">Click to drill to List · drag for a range</div>
+          <div className="mono"><b>{lanes[tip.lane].label}</b></div>
+          <div className="mono">
+            {fmtTime(lanes[tip.lane].cells[tip.cell].start)} → {fmtTime(lanes[tip.lane].cells[tip.cell].end)}
+          </div>
+          <div>
+            <b>{lanes[tip.lane].cells[tip.cell].total.toLocaleString()}</b> files ·{" "}
+            {lanes[tip.lane].cells[tip.cell].allocated.toLocaleString()} allocated ·{" "}
+            {lanes[tip.lane].cells[tip.cell].deleted.toLocaleString()} deleted
+          </div>
+          <div className="muted small">Click to drill to List</div>
         </div>
       )}
     </div>
   );
 }
+
+// Up/Down/Enter navigation for list panels (Timeline List, Artifacts,
+// Annotations, Triage). Rows are plain rendered DOM, so query the active
+// list, move a visual cursor, scroll it into view, and activate the row
+// so files open in the right preview pane.
+function useDomListNav(active: boolean, selector: string) {
+  const cursorRef = useRef(-1);
+  const prevRef = useRef<HTMLElement | null>(null);
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+
+  useEffect(() => {
+    prevRef.current?.classList.remove("kbd-sel");
+    prevRef.current = null;
+    cursorRef.current = -1;
+  }, [selector, active]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) return;
+      const rows = Array.from(document.querySelectorAll<HTMLElement>(selectorRef.current)).filter(
+        (el) => el.offsetParent !== null
+      );
+      if (rows.length === 0) return;
+      if (e.key === "Enter") {
+        if (cursorRef.current >= 0 && cursorRef.current < rows.length) {
+          e.preventDefault();
+          rows[cursorRef.current].click();
+        }
+        return;
+      }
+      e.preventDefault();
+      prevRef.current?.classList.remove("kbd-sel");
+      let idx = cursorRef.current;
+      if (idx < 0 || idx >= rows.length) idx = 0;
+      else idx = e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
+      cursorRef.current = idx;
+      const row = rows[idx];
+      row.classList.add("kbd-sel");
+      prevRef.current = row;
+      row.scrollIntoView({ block: "nearest" });
+      row.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+}
+
 
 export function TimelineView({
   events,
@@ -330,6 +433,7 @@ export function TimelineView({
   onOpen,
   seeInMain,
   openMenu,
+  kbdActive,
 }: {
   events: TimelineEvent[] | null;
   mode: "list" | "cluster";
@@ -343,7 +447,9 @@ export function TimelineView({
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
+  kbdActive: boolean;
 }) {
+  useDomListNav(kbdActive && mode === "list", '[data-scope="timeline"] .row');
   const toNode = (ev: TimelineEvent): Node => ({
     id: ev.node_id,
     inode: ev.inode,
@@ -392,24 +498,23 @@ export function TimelineView({
             </button>
           </>
         )}
-        {mode === "cluster" && <span className="muted small">Event Cluster · events per active time bucket</span>}
+        {mode === "cluster" && (
+          <span className="muted small">Event Cluster · one lane per top-level folder over time</span>
+        )}
       </div>
 
       {mode === "cluster" ? (
         <div className="cluster-wrap" data-scope="timeline-cluster" onContextMenu={(e) => openMenu(e)}>
           {clusterErr && <div className="muted pad err">{clusterErr}</div>}
           {clusterLoading && !cluster && <div className="muted pad">Loading timeline cluster…</div>}
-          {!clusterLoading && !clusterErr && cluster && cluster.buckets.length === 0 && (
+          {!clusterLoading && !clusterErr && cluster && (cluster.lanes?.length ?? 0) === 0 && (
             <div className="muted pad">No dated files to cluster.</div>
           )}
-          {cluster && cluster.buckets.length > 0 && (
+          {cluster && (cluster.lanes?.length ?? 0) > 0 && (
             <>
               <div className="cluster-meta muted small">
-                {cluster.dated_files.toLocaleString()} dated files · {cluster.buckets.length} active bucket
-                {cluster.buckets.length === 1 ? "" : "s"} · bucket size{" "}
-                {cluster.bucket_secs >= 86400
-                  ? `${Math.round(cluster.bucket_secs / 86400)}d`
-                  : `${Math.round(cluster.bucket_secs / 60)}m`}
+                {cluster.dated_files.toLocaleString()} dated files · {cluster.lanes.length} cluster
+                {cluster.lanes.length === 1 ? "" : "s"} · time cell {fmtBucketSecs(cluster.lane_bucket_secs)}
                 {cluster.min && cluster.max ? ` · ${fmtTime(cluster.min)} → ${fmtTime(cluster.max)}` : ""}
                 {cluster.notes.map((n, i) => (
                   <div key={i} className="note">{n}</div>
@@ -610,6 +715,7 @@ export function AnnotationsView({
   onCaseNoteDraft,
   onSaveCaseNote,
   onDeleteNote,
+  kbdActive,
 }: {
   tags: Tag[] | null;
   notes: Note[] | null;
@@ -628,7 +734,12 @@ export function AnnotationsView({
   onCaseNoteDraft: (v: string) => void;
   onSaveCaseNote: () => void;
   onDeleteNote: (id: number) => void;
+  kbdActive: boolean;
 }) {
+  useDomListNav(
+    kbdActive,
+    tab === "tags" ? '[data-scope="tags"] .row' : '[data-scope="notes"] .row'
+  );
   return (
     <div className="annotations-wrap">
       <div className="triage-toolbar annotations-toolbar">
@@ -775,6 +886,7 @@ export function TriageView({
   onOpen,
   seeInMain,
   openMenu,
+  kbdActive,
 }: {
   res: TriageReport | null;
   busy: boolean;
@@ -786,7 +898,9 @@ export function TriageView({
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
+  kbdActive: boolean;
 }) {
+  useDomListNav(kbdActive, '[data-scope="triage"] .triage-row.clickable');
   const findingNode = (
     source_id: number,
     volume_id: number,
@@ -2568,6 +2682,7 @@ export function ArtifactsView({
   onError,
   onCarvedOpen,
   onExportCarved,
+  kbdActive,
 }: {
   initialKind?: "email" | "web" | "deleted";
   kind?: "email" | "web" | "deleted";
@@ -2580,9 +2695,16 @@ export function ArtifactsView({
   onError: (msg: string) => void;
   onCarvedOpen: (f: CarvedFile) => void;
   onExportCarved: (f: CarvedFile) => void;
+  kbdActive: boolean;
 }) {
   const [innerKind, setInnerKind] = useState<"email" | "web" | "deleted">(initialKind);
   const kind = kindProp ?? innerKind;
+  useDomListNav(
+    kbdActive,
+    kind === "email" || kind === "web"
+      ? '[data-scope="artifacts"] .tablewrap .row'
+      : '[data-scope="deleted"] .row, [data-scope="carved-list"] .carved-row'
+  );
   const setKind = (k: "email" | "web" | "deleted") => {
     setInnerKind(k);
     onKindChange?.(k);

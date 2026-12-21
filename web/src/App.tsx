@@ -1415,6 +1415,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
+                kbdActive={!query.trim()}
               />
             ) : centerMode === "artifacts" ? (
               <ArtifactsView
@@ -1435,6 +1436,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                   setCarvedExportReq(f);
                   setCarvedDestOpen(true);
                 }}
+                kbdActive={!query.trim()}
               />
             ) : centerMode === "annotations" ? (
               <AnnotationsView
@@ -1455,6 +1457,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onCaseNoteDraft={setCaseNoteDraft}
                 onSaveCaseNote={() => void saveCaseNote()}
                 onDeleteNote={(id) => void deleteNote(id)}
+                kbdActive={!query.trim()}
               />
             ) : centerMode === "triage" ? (
               <TriageView
@@ -1468,6 +1471,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
+                kbdActive={!query.trim()}
               />
             ) : centerMode === "report" ? (
               <ReportView
@@ -1530,6 +1534,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpenFile={openTreeFile}
                 revealId={revealId}
                 revealSeq={revealSeq}
+                kbdActive={!query.trim()}
                 openMenu={openMenu}
                 onDownload={(n, isDir) => {
                   if (!volume) return;
@@ -1763,6 +1768,7 @@ function TreeView({
   onOpenFile,
   revealId,
   revealSeq,
+  kbdActive,
   openMenu,
   onDownload,
   onCopyPath,
@@ -1779,6 +1785,7 @@ function TreeView({
   onOpenFile: (n: Node) => void;
   revealId: number | null;
   revealSeq: number;
+  kbdActive: boolean;
   openMenu: OpenMenu;
   onDownload: (n: Node, isDir: boolean) => void;
   onCopyPath: (n: Node) => void;
@@ -1790,6 +1797,70 @@ function TreeView({
   const rowsRef = useRef<FlatRow[]>(rows);
   rowsRef.current = rows;
   const lastReveal = useRef(0);
+  const [cursorId, setCursorId] = useState<number | null>(null);
+  const cursorRef = useRef<number | null>(null);
+
+  // Keep the tree cursor aligned with a file opened from another panel.
+  useEffect(() => {
+    if (selectedId != null) {
+      cursorRef.current = selectedId;
+      setCursorId(selectedId);
+    }
+  }, [selectedId]);
+
+  // Up/Down moves through visible rows; a file opens in the preview pane,
+  // a folder is only selected (Enter expands/collapses it).
+  useEffect(() => {
+    if (!kbdActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) return;
+      const list = rowsRef.current;
+      if (list.length === 0) return;
+      const cur = cursorRef.current;
+      let idx = cur == null ? -1 : list.findIndex((r) => r.t.node.id === cur);
+      if (e.key === "Enter") {
+        if (idx < 0) return;
+        e.preventDefault();
+        const r = list[idx];
+        const n = r.t.node;
+        if (n.kind === KIND_DIR) {
+          if (r.hasChildren) onToggle(n.id);
+        } else {
+          onOpenFile(n);
+        }
+        return;
+      }
+      e.preventDefault();
+      if (idx < 0) idx = 0;
+      else idx = e.key === "ArrowDown" ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1);
+      const r = list[idx];
+      const n = r.t.node;
+      cursorRef.current = n.id;
+      setCursorId(n.id);
+      const el = scrollerRef.current;
+      if (el) {
+        const top = idx * TREE_ROW_H;
+        const bottom = top + TREE_ROW_H;
+        if (top < el.scrollTop) el.scrollTop = top;
+        else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
+      }
+      if (n.kind !== KIND_DIR) onOpenFile(n);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [kbdActive, onToggle, onOpenFile]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -1881,6 +1952,7 @@ function TreeView({
                   className={
                     "tree-row" +
                     (selectedId === n.id ? " selected" : "") +
+                    (cursorId === n.id ? " kbd-sel" : "") +
                     (n.deleted ? " deleted" : "")
                   }
                   style={{
@@ -1890,6 +1962,8 @@ function TreeView({
                   }}
                   title={n.path + (n.deleted ? " [deleted]" : "")}
                   onClick={() => {
+                    cursorRef.current = n.id;
+                    setCursorId(n.id);
                     if (isDir) {
                       if (r.hasChildren) onToggle(n.id);
                     } else {

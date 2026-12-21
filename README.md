@@ -5,9 +5,9 @@ immediately, with no JVM, no Solr, and no "Add Host" step.
 
 Status: **M11 complete** — `Artifacts > Deleted` list (reads `node.deleted=1`,
 text/source filter, preview, context menu), `Timeline > List | Cluster` SVG
-Event Cluster chart (SQL bucket aggregation, hover tooltip, bucket drill to
-filtered List, brush/reset), shortcut registry (`web/src/shortcuts.ts`) with
-Ctrl+1..8 / Alt+1..x / `/` / `?` / Esc / Ctrl+C / Ctrl+O / Ctrl+B / Ctrl+A,
+Event Cluster swimlane chart (one lane per top-level folder over time, hover
+tooltip, cell drill to filtered List), shortcut registry (`web/src/shortcuts.ts`) with
+Ctrl+1..8 / Alt+1..x / ↑↓ / Enter / `/` / `?` / Esc / Ctrl+C / Ctrl+O / Ctrl+B / Ctrl+A,
 and a **Help** tab (About | Shortcuts | Tools; version from `/api/state`
 replaces the old `v1.0` hardcode); plus M11 native Rust forensic carving for
 JPEG/PNG/PDF/ZIP with **Carved** rows/badge in Artifacts > Deleted, on-demand
@@ -113,12 +113,15 @@ factor.
   limit); UI sub-tab **Artifacts > Deleted** shows an input filter, source
   selector, table, click-to-preview, and context menu (Copy, Select all,
   See in Main). No recovery.
-- **Timeline Event Cluster (M10)** — `GET /api/timeline/cluster` aggregates
-  dated nodes into active time buckets (hour/day/week auto, max 72 merged)
-  with allocated/deleted counts; **Timeline > Cluster** renders an inline SVG
-  stacked bar chart with hover tooltip, click bucket to drill into List
-  filtered to that range, and drag brush + Drill selection/Reset. The
-  **Timeline > List** view is unchanged.
+- **Timeline Event Cluster (M10)** — `GET /api/timeline/cluster` returns
+  active time buckets plus swimlanes (one per top-level folder, max 24 with
+  the rest merged into Other) and allocated/deleted counts per time cell;
+  **Timeline > Cluster** renders an inline SVG swimlane timeline with hover
+  tooltip and click-to-drill into List filtered to that cell's range.
+  Histograms stay in Overview only. The **Timeline > List** view is unchanged.
+  **Up/Down** moves the selection in Main, Timeline List, Artifacts,
+  Annotations, and Triage; files open in the right preview pane, and Enter
+  expands/collapses a folder in the Main tree.
 - **Forensic carving in UI (M11)** — native Rust `forcore::carve::scan` scans
   readable volumes through `View` for JPEG/PNG/PDF/ZIP end markers (no
   PhotoRec/external binary); `Artifacts > Deleted` shows a secondary

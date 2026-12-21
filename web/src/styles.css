@@ -3898,6 +3898,98 @@ body.resizing-row {
   line-height: 1.35;
   color: var(--text);
 }
+/* Timeline > Cluster: swimlanes per top-level folder over time */
+.cluster-lane-scroll {
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  max-height: calc(100vh - 230px);
+}
+.cluster-lane-grid {
+  display: flex;
+  align-items: stretch;
+}
+.cluster-lane-labels {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: none;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+}
+.cluster-lane-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cluster-lane-label.active {
+  background: var(--accent-soft);
+}
+.cl-lane-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-lane-count {
+  color: var(--muted);
+  flex: none;
+}
+.cluster-lane-axis-spacer {
+  border-bottom: 0;
+}
+.cluster-lane-svg {
+  display: block;
+  flex: none;
+  user-select: none;
+}
+.cl-lane-bg {
+  fill: var(--surface);
+}
+.cl-lane-bg.alt {
+  fill: var(--bg);
+}
+.cl-grid-line {
+  stroke: var(--line-soft);
+  stroke-width: 1;
+}
+.cl-axis-label {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.cl-cell-g {
+  cursor: pointer;
+}
+.cl-cell.alloc {
+  fill: var(--chart-alloc);
+}
+.cl-cell.del {
+  fill: var(--chart-del);
+}
+.cl-cell.active {
+  opacity: 0.78;
+}
+
+/* Keyboard list cursor (Up/Down/Enter) */
+tr.row.kbd-sel td,
+.triage-row.kbd-sel,
+.tree-row.kbd-sel {
+  background: var(--accent-soft);
+}
+tr.row.kbd-sel td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.triage-row.kbd-sel,
+.tree-row.kbd-sel {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 
 /* ---------- M10/M11 Deleted + Carved artifacts ---------- */
 .deleted-wrap {

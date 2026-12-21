@@ -20,6 +20,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         sub: "Tree and selection",
         items: [
           "Volume tree with expand all / collapse all, deleted entries marked with a badge.",
+          "Up / Down moves the selection through visible rows; a file opens in the right preview pane and Enter expands or collapses the selected folder.",
           "Context menu: Copy, Copy path, Select all (scoped), Download file / Download folder, See in Main.",
           "Downloads write to a host folder chosen in the folder dialog, with overwrite confirmation.",
         ],
@@ -64,16 +65,16 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         sub: "List",
         items: [
           "Newest modified first, with size and source; click a row to preview the file.",
+          "Up / Down moves between rows and opens each file in the right preview pane; Enter opens the selected row.",
           "Range filter: after drilling from Cluster, List shows only the range with a clear filter button.",
         ],
       },
       {
         sub: "Cluster",
         items: [
-          "SVG Event Cluster chart: per-bucket allocated/deleted counts from SQL aggregation.",
-          "Hover tooltip with bucket range and counts.",
-          "Click a bucket to drill to List filtered to that bucket's time range.",
-          "Drag across bars to brush a range, then Drill selection or Reset.",
+          "Timeline swimlane chart (not a histogram; histograms live in Overview): one horizontal lane per top-level folder over time.",
+          "Blocks show allocated/deleted file activity per time cell; hover for the cell range and counts.",
+          "Click a block to drill to List filtered to that cell's time range.",
         ],
       },
     ],
@@ -86,6 +87,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         items: [
           "Cross-file EML/MBOX message list with date, from, to, subject, attachments, and source path.",
           "Click a message row to open the source file; the Email preview tab parses its messages and attachments (PST/OST is not supported).",
+          "Up / Down moves between rows and previews each source file; Enter opens the selected row.",
         ],
       },
       {
@@ -94,6 +96,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "Chrome/Chromium and Firefox History, Downloads, Bookmarks, and Search queries.",
           "Host names extracted from URLs; IP-literal hosts are marked.",
           "Browser databases are read through a temporary copy including WAL/SHM sidecars.",
+          "Up / Down moves between rows and previews the source file; Enter opens the selected row.",
         ],
       },
       {
@@ -102,6 +105,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "Indexed deleted files from node.deleted=1 with text filter and source filter.",
           "Click a row to preview the file; context menu includes Copy and See in Main.",
           "No recovery is performed; carving is a separate signature scan below the list.",
+          "Up / Down moves through deleted and carved rows and previews each item; Enter opens the selected row.",
         ],
       },
       {
@@ -119,12 +123,13 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
     groups: [
       {
         sub: "Tags",
-        items: ["All tags in the case with path and source; click to preview."],
+        items: ["All tags in the case with path and source; click or use Up / Down to preview."],
       },
       {
         sub: "Notes",
         items: [
           "Cross-file analyst notes list with text search and delete.",
+          "Up / Down moves between notes and previews the linked file; Enter opens the selected note.",
           "Case note editor stored in the case database.",
         ],
       },
@@ -139,6 +144,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "Rules… modal edits custom interesting-file rules (extension, exact name, path substring).",
           "Sections: Flags, Suspicious names, Extension mismatch, Encrypted, Interesting files, Deleted files.",
           "Click a finding to preview the file or mark an offset; See in Main is available from the context menu.",
+          "Up / Down moves through findings and previews each file; Enter opens the selected finding.",
         ],
       },
     ],
