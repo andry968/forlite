@@ -3,26 +3,28 @@
 Replace legacy Autopsy: open an evidence image and inspect its contents
 immediately, with no JVM, no Solr, and no "Add Host" step.
 
-Status: **M9 complete** — case-first landing + case store, shell/workspace
-polish (2-row topbar, text nav, scoped context menu, host-folder export),
-file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
-`hash_cache`), extra preview viewers (Strings, Image, Archive, Document),
-the Overview dashboard (activity-based timeline hero, 6 KPI tiles with an
-all-sources/single-source gear overlay above them, equal-height file-type
-donut / per-volume stacked chart / largest-files cards, triage pills), preview
-inspector polish (header tag chips, compact grouped metadata, resizable meta
-splitter), SSE indexing progress bars on Landing/workspace, per-source
-removal from a case with a custom confirmation modal (case data only —
-evidence files untouched), and lightweight forensic modules
-(extension mismatch + encryption detection, configurable interesting-file
-rules, Annotations tab (Tags | Notes), Email and browser Web artifact
-lists/viewers, schema v6); plus M4 (native NTFS, FAT12/16/32, exFAT and qcow2
-readers, UTF-16 text extraction, signature carver), M3 (LUKS1/LUKS2 unlocked
-in memory, cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
+Status: **M11 complete** — `Artifacts > Deleted` list (reads `node.deleted=1`,
+text/source filter, preview, context menu), `Timeline > List | Cluster` SVG
+Event Cluster chart (SQL bucket aggregation, hover tooltip, bucket drill to
+filtered List, brush/reset), shortcut registry (`web/src/shortcuts.ts`) with
+Ctrl+1..8 / Alt+1..x / `/` / `?` / Esc / Ctrl+C / Ctrl+O / Ctrl+B / Ctrl+A,
+and a **Help** tab (About | Shortcuts | Tools; version from `/api/state`
+replaces the old `v1.0` hardcode); plus M11 native Rust forensic carving for
+JPEG/PNG/PDF/ZIP with **Carved** rows/badge in Artifacts > Deleted, on-demand
+metadata/image/PDF/text preview and optional export to a host folder; plus
+M9 (case-first landing + case store, shell/workspace polish, file inspector
+with lazy SHA-256/MD5 `hash_cache`, extra preview viewers, Overview dashboard,
+preview inspector polish, SSE indexing progress bars, source removal with
+confirmation, extension mismatch + encryption detection, configurable
+interesting-file rules, Annotations tab (Tags | Notes), Email and browser Web
+artifact lists/viewers, schema v6), M8 (Overview dashboard + preview polish),
+M4 (native NTFS, FAT12/16/32, exFAT and qcow2 readers, UTF-16 text
+extraction, signature carver), M3 (LUKS1/LUKS2 unlocked in memory,
+cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
 ext2/3/4/squashfs/cpio readers, LVM2, FTS5, timeline, tags), and M1/M0 (CLI,
 native VDI/VMDK readers, local axum web server + React).
 
-## M0–M9 numbers (measured on this machine, debug/release build)
+## M0–M11 numbers (measured on this machine, debug/release build)
 
 | Operation | Result |
 |---|---|
@@ -45,6 +47,7 @@ native VDI/VMDK readers, local axum web server + React).
 | M4 integration tests (NTFS/FAT/exFAT/qcow2 synthetic fixtures + carver) | **~50 ms** total (5 tests) |
 | M5–M7 integration tests (cases/export/inspector/archive/OOXML) | **~10 ms** total (8 tests) |
 | M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~70 ms** total (11 tests) |
+| M10–M11 integration tests (cluster/deleted/carved) | **~50 ms** total (3 tests) |
 | Release binary `forlite` / `forlite-server` | 5.1 MB / 6.8 MB |
 
 Extrapolation for 40–50 GB: ext4 index ≈ 3–10 seconds (I/O bound), raw scan
@@ -103,7 +106,38 @@ factor.
 - **Carver** (`forlite carve <image> --out dir`): streaming signature scan
   for JPEG, PNG, PDF, and ZIP files (`PK\x03\x04` .. EOCD with comment
   length), with per-file size, file-count, and total-byte limits; writes
-  `NNNNN_kind_offset.ext` files and reports source offsets
+  `NNNNN_kind_offset.ext` files and reports source offsets. The same native
+  scanner also powers **Artifacts > Deleted > Carved** in the UI (M11).
+- **Deleted artifacts (M10)** — `GET /api/artifacts/deleted` lists
+  `node.deleted=1` files (mtime desc, text/path filter, optional source,
+  limit); UI sub-tab **Artifacts > Deleted** shows an input filter, source
+  selector, table, click-to-preview, and context menu (Copy, Select all,
+  See in Main). No recovery.
+- **Timeline Event Cluster (M10)** — `GET /api/timeline/cluster` aggregates
+  dated nodes into active time buckets (hour/day/week auto, max 72 merged)
+  with allocated/deleted counts; **Timeline > Cluster** renders an inline SVG
+  stacked bar chart with hover tooltip, click bucket to drill into List
+  filtered to that range, and drag brush + Drill selection/Reset. The
+  **Timeline > List** view is unchanged.
+- **Forensic carving in UI (M11)** — native Rust `forcore::carve::scan` scans
+  readable volumes through `View` for JPEG/PNG/PDF/ZIP end markers (no
+  PhotoRec/external binary); `Artifacts > Deleted` shows a secondary
+  **Carved** section with a `carved` badge, offset/size/volume rows, a
+  `Carve` button with loading/empty/error states, and a right-panel
+  `CarvedPreview` that reads bytes on demand (`/api/artifacts/carved/info` and
+  `/raw`) to show metadata plus Image/PDF/text/hex preview without writing
+  temp files; optional **Export…** copies one carved file to a chosen host
+  folder after confirmation. Evidence stays read-only.
+- **Help & shortcuts (M10)** — **Help** tab (8th top nav item) with
+  **About | Shortcuts | Tools**: About explains forlite and shows the version
+  from `/api/state` (`CARGO_PKG_VERSION`, also used in the topbar brand),
+  Shortcuts renders the `web/src/shortcuts.ts` registry in grouped keycap
+  tables with platform/context notes, and Tools is a factual catalog per
+  tab/sub-tab. Help content is English and offline (no network assets/links).
+  Global shortcuts: Ctrl+1..8 top tabs, Alt+1..x active sub-tabs, `/` focus
+  search, `?` Help > Shortcuts, Esc close top overlay/menu/dialog, Ctrl+O add
+  source (shows sidebar + Browse), Ctrl+B toggle sidebar, Ctrl+C scoped copy,
+  Ctrl+A scoped select all.
 - **Name search**: substring match on paths, across sources in one case
 - **Raw grep**: Aho-Corasick + parallel pread, no external process, safe
   across chunk boundaries
@@ -208,8 +242,9 @@ factor.
   interactive Browse dialog (with New folder), confirming overwrite,
   validating path components, and streaming progress over SSE.
 - **Web UI** (`forlite-server`): light, calm workbench with a two-row topbar
-  (`Forlite · case · v1.0`, text nav `Main | Overview | Timeline | Artifacts |
-  Annotations | Triage | Report` and search bar with radio `File | Content | All`
+  (`Forlite · case · v<version>` from `/api/state`, text nav `Main | Overview |
+  Timeline | Artifacts | Annotations | Triage | Report | Help` and search bar
+  with radio `File | Content | All`
   default `File` plus a secondary **Raw scan** action), hideable Data Sources
   sidebar via a `>`/`<` edge handle (`Ctrl/Cmd+B`, persisted), path input +
   Browse dialog (file/folder, filter, hidden, quick locations, New folder),
@@ -219,7 +254,8 @@ factor.
   divider (persisted width, min widths 460/300, double-click reset), metadata/
   viewer splitter, custom right-click menu (Copy, scoped Select all, See in
   Main, Download), interactive report from JSON, full Overview dashboard,
-  Timeline, Artifacts (Email/Web), Annotations (Tags/Notes), CTF Triage with
+  Timeline (List | Cluster), Artifacts (Email/Web/Deleted + Carved),
+  Annotations (Tags/Notes), Help (About/Shortcuts/Tools), CTF Triage with
   Rules modal, raw scan flat table, LUKS unlock form + passphrase on add,
   SSE auto-refresh, indexing progress bars (Landing + workspace), sidebar
   source removal with a custom confirm modal, and the SPA embedded in the
@@ -347,7 +383,7 @@ cargo build --release
   a placeholder page.
 - Endpoints: `/api/cases` (GET list/POST create), `/api/cases/{id}/open`,
   `/api/cases/{id}/close`, `DELETE /api/cases/{id}`; `/api/state` (including
-  LUKS metadata/status + `key_in_memory`), `/api/sources` (POST, optional
+  `version` and LUKS metadata/status + `key_in_memory`), `/api/sources` (POST, optional
   `passphrase`, SSE progress), `DELETE /api/sources/{id}` (remove source from
   case only), `/api/unlock` (POST `{volume_id, passphrase}`), `/api/dir`,
   `/api/tree` (all nodes of one volume for the tree UI), `/api/browse`
@@ -363,12 +399,23 @@ cargo build --release
   (GET `?node_id=&q=` / POST add-or-update), `/api/notes/{id}` (DELETE),
   `/api/rules` (GET/PUT custom interesting-file rules), `/api/case-note`
   (GET/PUT), `/api/artifacts/email`, `/api/artifacts/email/messages`,
-  `/api/artifacts/web`, `/api/events` (SSE).
+  `/api/artifacts/web`, `/api/artifacts/deleted` (`?q=&source_id=&limit=`),
+  `/api/artifacts/carved` (POST scan), `/api/artifacts/carved/info`,
+  `/api/artifacts/carved/raw`, `/api/artifacts/carved/export` (POST),
+  `/api/timeline/cluster` (`?source_id=&from=&to=&bucket_secs=`),
+  `/api/events` (SSE).
 - UI tips: choose the search mode with the radio **File | Content | All**
   (default File) and press Enter; **Raw scan** next to it scans raw volume
-  bytes. Use **Main**, **Overview**, **Timeline**, **Artifacts**,
-  **Annotations** (Tags | Notes), **Triage**, and **Report** in the second
-  topbar row; **Close case** is in the sidebar footer. Overview cards/lists
+  bytes. Use **Main**, **Overview**, **Timeline** (List | Cluster),
+  **Artifacts** (Email | Web | Deleted), **Annotations** (Tags | Notes),
+  **Triage**, **Report**, and **Help** (About | Shortcuts | Tools) in the
+  second topbar row; **Close case** is in the sidebar footer. Keyboard
+  shortcuts: Ctrl+1..8 top tabs, Alt+1..x active sub-tabs, `/` focus search,
+  `?` Help > Shortcuts, Esc close top overlay/menu/dialog, Ctrl+O add source,
+  Ctrl+B toggle sidebar, Ctrl+C scoped copy, Ctrl+A scoped select all (see
+  Help > Shortcuts for the full registry table). In Deleted, **Carve** scans
+  readable volumes and shows the Carved section; click a carved row to preview
+  and use **Export…** to copy it to a host folder. Overview cards/lists
   jump to tabs (including Annotations > Tags/Notes) or open the preview; edit
   notes and add tags in the preview panel, and edit the case note in
   Annotations > Notes; **Rules…** in the Triage toolbar edits custom interesting-
@@ -420,29 +467,36 @@ sidecar recovery from a temp copy, remove-source cascading cleanup (FTS,
 tags, notes, artifact cache; other sources + evidence file intact),
 activity-bucket histogram alignment/skipping/stops-at-last-activity, and
 single-source overview scoping (counts, timeline, extensions, lists, tags,
-notes). The UI
-(Overview, Annotations, Rules
-modal, Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build
-and endpoint smoke tests; no headless-browser test is checked into the repo.
+notes). The M10–M11 tests (`crates/forcore/tests/m10.rs`, 2 tests;
+`crates/forcore/tests/m11.rs`, 1 test) cover cluster buckets/source/range/
+>72-bucket merge, deleted-file filtering/limits, and carve scan/extract/
+export/overwrite/truncation on a synthetic exFAT fixture with JPEG/PNG/PDF/
+ZIP while confirming evidence bytes are unchanged. The UI (Overview,
+Annotations, Rules modal, Artifacts lists, splitter/tag chips, plus M10/M11
+Help, Timeline Cluster, Deleted/Carved preview) is verified via `tsc`/Vite
+build and endpoint smoke tests; no headless-browser test is checked into the
+repo (M10/M11 were additionally checked with headless Chrome/CDP in /tmp).
 
 ## Layout
 
 ```
 crates/forcore/   image, vdi, vmdk, qcow2, cache, partition (MBR/GPT), fsprobe,
                   view (linear window + decryption), ext4, squashfs, cpio,
-                  ntfs, fat, exfat, compress, carve, lvm, luks, textindex
-                  (FTS5 + UTF-16), triage, report, cases, inspect, archive,
-                  document, overview, forensics, email, web, db (SQLite
-                  schema v6), index, ops, scan (Aho-Corasick)
+                  ntfs, fat, exfat, compress, carve, cluster, lvm, luks,
+                  textindex (FTS5 + UTF-16), triage, report, cases, inspect,
+                  archive, document, overview, forensics, email, web, db
+                  (SQLite schema v6), index, ops, scan (Aho-Corasick)
 crates/forcli/    binary `forlite` (CLI)
 crates/forserver/ binary `forlite-server` (axum API + embedded SPA)
-web/              React + Vite + TypeScript SPA (light theme)
+web/              React + Vite + TypeScript SPA (light theme; shortcuts.ts,
+                  Help.tsx)
 scripts/          fixture generator
 ```
 
-Roadmap: M8 (Overview dashboard + preview inspector polish) and M9
+Roadmap: M8 (Overview dashboard + preview inspector polish), M9
 (lightweight forensic modules: mismatch/encryption/rules, analyst notes,
-email/web artifacts) are complete. Next is M10 — local MCP server for AI
-agents; Mx — desktop wrapper (Tauri), full case management, saved filters,
-progress events (paling akhir); backlog (format/forensik & ide tambahan)
+email/web artifacts), M10 (Deleted artifacts, Timeline Cluster, shortcuts,
+Help tab), and M11 (native forensic carving UI) are complete. Next is M12 —
+local MCP server for AI agents; then M13 — Tauri desktop app and M14 —
+desktop features & shortcuts; backlog (format/forensik & ide tambahan)
 terpisah di luar milestone; see `PLAN.md`.

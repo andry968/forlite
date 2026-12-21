@@ -221,6 +221,15 @@ pub struct TimelineRow {
 }
 
 #[derive(Debug, Clone)]
+pub struct DeletedRow {
+    pub node: NodeRec,
+    pub volume_id: i64,
+    pub source_id: i64,
+    pub fs_type: String,
+    pub volume_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct NoteRec {
     pub id: i64,
     pub node_id: i64,
@@ -737,6 +746,67 @@ impl Db {
             },
         )?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Daftar file terhapus (`node.deleted=1`, kind=1) lintas source untuk
+    /// Artifacts > Deleted (M10). `q` mencocokkan path atau nama file
+    /// case-insensitive. Mengembalikan (total, halaman baris).
+    pub fn deleted_files(
+        &self,
+        source_id: Option<i64>,
+        q: Option<&str>,
+        limit: usize,
+    ) -> Result<(i64, Vec<DeletedRow>)> {
+        let pat = q
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.to_ascii_lowercase()));
+        let limit = limit.clamp(1, 5000);
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE n.deleted=1 AND n.kind=1
+               AND (?1 IS NULL OR v.source_id = ?1)
+               AND (?2 IS NULL OR lower(n.path) LIKE ?2 OR lower(n.name) LIKE ?2)",
+            params![source_id, pat],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted,
+                    n.volume_id, v.source_id, v.fs_type, v.label
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE n.deleted=1 AND n.kind=1
+               AND (?1 IS NULL OR v.source_id = ?1)
+               AND (?2 IS NULL OR lower(n.path) LIKE ?2 OR lower(n.name) LIKE ?2)
+             ORDER BY n.mtime DESC, n.id DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![source_id, pat, limit as i64], |r| {
+            Ok(DeletedRow {
+                node: NodeRec {
+                    id: r.get(0)?,
+                    inode: r.get(1)?,
+                    name: r.get(2)?,
+                    path: r.get(3)?,
+                    kind: r.get(4)?,
+                    size: r.get(5)?,
+                    mode: r.get(6)?,
+                    uid: r.get(7)?,
+                    gid: r.get(8)?,
+                    atime: r.get(9)?,
+                    mtime: r.get(10)?,
+                    ctime: r.get(11)?,
+                    crtime: r.get(12)?,
+                    deleted: r.get::<_, i64>(13)? != 0,
+                },
+                volume_id: r.get(14)?,
+                source_id: r.get(15)?,
+                fs_type: r.get(16)?,
+                volume_label: r.get(17)?,
+            })
+        })?;
+        Ok((total, rows.collect::<rusqlite::Result<Vec<_>>>()?))
     }
 
     /// Rentang mtime file (kind=1, mtime>0) untuk report.

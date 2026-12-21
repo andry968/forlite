@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::view::View;
@@ -54,6 +54,24 @@ pub struct CarveReport {
     pub truncated: bool,
 }
 
+/// Satu temuan carve tanpa menulis file (dipakai API/UI preview, M11).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CarvedHit {
+    pub kind: String,
+    pub ext: String,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// Hasil scan signature tanpa menulis ke disk.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CarveIndex {
+    pub scanned_bytes: u64,
+    pub files: Vec<CarvedHit>,
+    pub total_bytes: u64,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Jpeg,
@@ -77,6 +95,15 @@ impl Kind {
             Kind::Png => "png",
             Kind::Pdf => "pdf",
             Kind::Zip => "zip",
+        }
+    }
+    fn from_str(s: &str) -> Option<Kind> {
+        match s.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "image/jpeg" => Some(Kind::Jpeg),
+            "png" | "image/png" => Some(Kind::Png),
+            "pdf" | "application/pdf" => Some(Kind::Pdf),
+            "zip" | "application/zip" => Some(Kind::Zip),
+            _ => None,
         }
     }
 }
@@ -199,6 +226,138 @@ fn write_carved(out_dir: &Path, counter: usize, kind: Kind, offset: u64, data: &
     }
     fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// Scan `view` for complete JPEG/PNG/PDF/ZIP files and return their offsets
+/// and sizes without writing anything (native Rust only, M11).
+pub fn scan(view: &View, opts: &CarveOpts) -> Result<CarveIndex> {
+    let mut report = CarveIndex::default();
+    let total = view.size;
+    if total == 0 {
+        return Ok(report);
+    }
+    let chunk = opts.chunk.max(64 * 1024);
+    let max_sig = SIGNATURES.iter().map(|(_, s)| s.len()).max().unwrap_or(1);
+    let overlap = max_sig.saturating_sub(1);
+    let mut buf = vec![0u8; chunk];
+    let mut pos = 0u64;
+    let mut skip_until = 0u64;
+    'outer: loop {
+        let want = chunk.min((total - pos) as usize);
+        if want == 0 {
+            break;
+        }
+        let got = read_view(view, pos, &mut buf[..want]);
+        if got == 0 {
+            break;
+        }
+        report.scanned_bytes += got as u64;
+        let slice = &buf[..got];
+        let mut candidates: Vec<(u64, Kind, usize)> = Vec::new();
+        for &(kind, sig) in SIGNATURES {
+            if sig.len() > slice.len() {
+                continue;
+            }
+            let mut search = 0usize;
+            while search + sig.len() <= slice.len() {
+                let Some(i) = find_bytes(&slice[search..], sig) else {
+                    break;
+                };
+                let idx = search + i;
+                candidates.push((pos + idx as u64, kind, idx));
+                search = idx + 1;
+            }
+        }
+        candidates.sort_by_key(|c| (c.0, c.2));
+        for (off, kind, _) in candidates {
+            if off < skip_until {
+                continue;
+            }
+            if report.files.len() >= opts.max_files {
+                report.truncated = true;
+                break 'outer;
+            }
+            if report.total_bytes >= opts.max_total_bytes {
+                report.truncated = true;
+                break 'outer;
+            }
+            let Some(data) = extract(view, off, kind, opts.max_file_size) else {
+                continue;
+            };
+            if data.len() < 4 {
+                continue;
+            }
+            if report.total_bytes + data.len() as u64 > opts.max_total_bytes {
+                report.truncated = true;
+                break 'outer;
+            }
+            report.total_bytes += data.len() as u64;
+            report.files.push(CarvedHit {
+                kind: kind.name().to_string(),
+                ext: kind.ext().to_string(),
+                offset: off,
+                size: data.len() as u64,
+            });
+            skip_until = off + data.len() as u64;
+            if report.files.len() >= opts.max_files {
+                report.truncated = true;
+                break 'outer;
+            }
+        }
+        let end = pos + got as u64;
+        if end >= total {
+            break;
+        }
+        let advance = (got as u64).saturating_sub(overlap as u64);
+        if advance == 0 {
+            break;
+        }
+        pos += advance;
+    }
+    Ok(report)
+}
+
+/// Re-read one carved file at `offset` from the logical view. `kind` accepts
+/// `jpg`/`png`/`pdf`/`zip` (or MIME aliases).
+pub fn extract_at(view: &View, offset: u64, kind: &str, max_file_size: usize) -> Result<Vec<u8>> {
+    let k = Kind::from_str(kind).with_context(|| format!("unsupported carve kind `{kind}`"))?;
+    if offset >= view.size {
+        bail!("offset {offset} is outside the volume ({} bytes)", view.size);
+    }
+    match extract(view, offset, k, max_file_size) {
+        Some(data) if data.len() >= 4 => Ok(data),
+        _ => bail!("no complete {} file at offset {offset}", k.name()),
+    }
+}
+
+/// Export one carved file to a folder on the host, with overwrite guard.
+/// Never writes into the evidence view.
+pub fn export_at(
+    view: &View,
+    offset: u64,
+    kind: &str,
+    dest_dir: &Path,
+    overwrite: bool,
+) -> Result<PathBuf> {
+    let k = Kind::from_str(kind).with_context(|| format!("unsupported carve kind `{kind}`"))?;
+    if !dest_dir.is_dir() {
+        bail!("destination is not a directory: {}", dest_dir.display());
+    }
+    let root = fs::canonicalize(dest_dir)
+        .with_context(|| format!("cannot access destination {}", dest_dir.display()))?;
+    let data = extract(view, offset, k, 64 * 1024 * 1024)
+        .filter(|d| d.len() >= 4)
+        .ok_or_else(|| anyhow::anyhow!("no complete {} file at offset {offset}", k.name()))?;
+    let target = root.join(format!("carved_{:x}.{}", offset, k.ext()));
+    if target.exists() && !overwrite {
+        bail!(
+            "target already exists: {} (confirm overwrite to replace)",
+            target.display()
+        );
+    }
+    fs::write(&target, &data)
+        .with_context(|| format!("cannot write {}", target.display()))?;
+    Ok(target)
 }
 
 /// Scan `view` from offset 0 and carve files into `out_dir`.

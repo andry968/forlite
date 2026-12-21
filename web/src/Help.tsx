@@ -1,0 +1,316 @@
+import { type OpenMenu } from "./util";
+import { SHORTCUTS, SHORTCUT_GROUPS, SHORTCUT_PLATFORM_NOTE } from "./shortcuts";
+
+export type HelpKind = "about" | "shortcuts" | "tools";
+
+const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
+  {
+    tab: "Main",
+    groups: [
+      {
+        sub: "Sources sidebar",
+        items: [
+          "Add a data source by path or with the Browse dialog; optional LUKS passphrase.",
+          "Indexing progress bar driven by server-sent events.",
+          "Remove a source from the case (indexed data is removed; the evidence file is not touched).",
+          "Toggle the sidebar with the > / < handle or Ctrl+B; Close case returns to the landing page.",
+        ],
+      },
+      {
+        sub: "Tree and selection",
+        items: [
+          "Volume tree with expand all / collapse all, deleted entries marked with a badge.",
+          "Context menu: Copy, Copy path, Select all (scoped), Download file / Download folder, See in Main.",
+          "Downloads write to a host folder chosen in the folder dialog, with overwrite confirmation.",
+        ],
+      },
+      {
+        sub: "Search and raw scan",
+        items: [
+          "Search radio modes: File (names/paths), Content (FTS5 text index), All (names + content).",
+          "Raw scan reads raw volume bytes with Aho-Corasick (slack, deleted files, binary), with built-in CTF patterns and an offset detail panel.",
+          "Search and raw scan results open in the right preview panel without changing the left panel.",
+        ],
+      },
+      {
+        sub: "Preview inspector",
+        items: [
+          "Tabs: Text, Hex, Metadata, Strings, plus contextual Image, Archive, Document, and Email viewers.",
+          "Grouped metadata: identity/type, times (created/accessed/modified/changed), lazy SHA-256 + MD5 hashes (cached), mismatch/encrypted badges.",
+          "Add and remove tags, add and delete analyst notes.",
+          "Resizable metadata pane; click a result in Timeline, Artifacts, Annotations, Triage, Report, or search to preview it.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Overview",
+    groups: [
+      {
+        items: [
+          "KPI tiles: Sources, Volumes, Entries, Files, Deleted, Size.",
+          "Source selector via the gear button above the KPIs (All sources or one source; OK / Cancel).",
+          "Activity timeline hero with allocated vs deleted stacked bars; idle gaps are skipped.",
+          "File types donut with a full-chart modal; Per volume histogram; Largest files; Recently modified; Tags; Triage summary pills; Analyst notes.",
+          "Banners for indexing in progress, locked LUKS volumes, and source indexing errors.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Timeline",
+    groups: [
+      {
+        sub: "List",
+        items: [
+          "Newest modified first, with size and source; click a row to preview the file.",
+          "Range filter: after drilling from Cluster, List shows only the range with a clear filter button.",
+        ],
+      },
+      {
+        sub: "Cluster",
+        items: [
+          "SVG Event Cluster chart: per-bucket allocated/deleted counts from SQL aggregation.",
+          "Hover tooltip with bucket range and counts.",
+          "Click a bucket to drill to List filtered to that bucket's time range.",
+          "Drag across bars to brush a range, then Drill selection or Reset.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Artifacts",
+    groups: [
+      {
+        sub: "Email",
+        items: [
+          "Cross-file EML/MBOX message list with date, from, to, subject, attachments, and source path.",
+          "Click a message row to open the source file; the Email preview tab parses its messages and attachments (PST/OST is not supported).",
+        ],
+      },
+      {
+        sub: "Web",
+        items: [
+          "Chrome/Chromium and Firefox History, Downloads, Bookmarks, and Search queries.",
+          "Host names extracted from URLs; IP-literal hosts are marked.",
+          "Browser databases are read through a temporary copy including WAL/SHM sidecars.",
+        ],
+      },
+      {
+        sub: "Deleted",
+        items: [
+          "Indexed deleted files from node.deleted=1 with text filter and source filter.",
+          "Click a row to preview the file; context menu includes Copy and See in Main.",
+          "No recovery is performed; carving is a separate signature scan below the list.",
+        ],
+      },
+      {
+        sub: "Carved",
+        items: [
+          "Carve scans readable volumes for JPEG, PNG, PDF, and ZIP signatures natively in Rust (no PhotoRec, no external tools).",
+          "Results show type, volume offset, and size with a carved badge; click a row to preview metadata and image, PDF, text, or hex content.",
+          "Export a carved file to a host folder chosen in the folder dialog, with overwrite confirmation; evidence stays read-only.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Annotations",
+    groups: [
+      {
+        sub: "Tags",
+        items: ["All tags in the case with path and source; click to preview."],
+      },
+      {
+        sub: "Notes",
+        items: [
+          "Cross-file analyst notes list with text search and delete.",
+          "Case note editor stored in the case database.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Triage",
+    groups: [
+      {
+        items: [
+          "Run triage across all sources or the selected source; optional scan of logical volume bytes.",
+          "Rules… modal edits custom interesting-file rules (extension, exact name, path substring).",
+          "Sections: Flags, Suspicious names, Extension mismatch, Encrypted, Interesting files, Deleted files.",
+          "Click a finding to preview the file or mark an offset; See in Main is available from the context menu.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Report",
+    groups: [
+      {
+        items: [
+          "Interactive report built from JSON: sources and volumes, totals, timeline range, tags, notes, and triage findings.",
+          "Click a path in the report to preview the file.",
+          "Download the report as Markdown, HTML, or JSON.",
+        ],
+      },
+    ],
+  },
+  {
+    tab: "Help",
+    groups: [
+      {
+        items: [
+          "About: scope and version of this Forlite build.",
+          "Shortcuts: keyboard shortcuts generated from the shortcut registry.",
+          "Tools: this catalog of features by tab and sub-tab.",
+        ],
+      },
+    ],
+  },
+];
+
+export function HelpView({
+  tab,
+  onTabChange,
+  version,
+  openMenu,
+}: {
+  tab: HelpKind;
+  onTabChange: (t: HelpKind) => void;
+  version: string;
+  openMenu: OpenMenu;
+}) {
+  const tabs: [HelpKind, string][] = [
+    ["about", "About"],
+    ["shortcuts", "Shortcuts"],
+    ["tools", "Tools"],
+  ];
+  return (
+    <div className="help-wrap" data-scope="help">
+      <div className="triage-toolbar">
+        <div className="subtabs" role="tablist" aria-label="Help categories">
+          {tabs.map(([id, label]) => (
+            <button
+              key={id}
+              className={"subtab" + (tab === id ? " active" : "")}
+              onClick={() => onTabChange(id)}
+              aria-pressed={tab === id}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {tab === "about" && (
+        <div className="help-body" data-scope="help-about" onContextMenu={(e) => openMenu(e)}>
+          <section className="help-card help-about-head">
+            <div className="help-brand">
+              <span className="brand-mark" aria-hidden="true">◈</span> Forlite
+              <span className="brand-sep">·</span>
+              <span className="brand-ver">v{version || "unknown"}</span>
+            </div>
+            <p>
+              Forlite is a lightweight forensic tool for local investigations: open a case, index evidence
+              images, and inspect their contents without a JVM or external search server.
+            </p>
+          </section>
+
+          <section className="help-card">
+            <h3>What it does</h3>
+            <ul>
+              <li>Runs locally on 127.0.0.1 and works offline; there is no telemetry or cloud service.</li>
+              <li>Evidence is read-only. Case data lives in a separate SQLite database; only the export dialog writes to a host folder you choose.</li>
+              <li>Native image readers (raw, VDI, VMDK, qcow2) and native filesystem readers (ext2/3/4, squashfs, cpio, NTFS, FAT, exFAT), with LVM2 and LUKS1/LUKS2 unlocked in memory only.</li>
+              <li>SQLite + FTS5 indexing, cross-source search, timeline List and Cluster, overview dashboard.</li>
+              <li>Artifacts: Email (EML/MBOX), Web (Chrome/Firefox history, downloads, bookmarks, search), Deleted files, and native Carved files (JPEG/PNG/PDF/ZIP).</li>
+              <li>Forensics: extension mismatch, encryption detection, interesting-file rules, analyst notes and tags, triage, and reports (Markdown/HTML/JSON).</li>
+              <li>Case-first flow: Open case / New case landing page, then the workspace tabs Main, Overview, Timeline, Artifacts, Annotations, Triage, Report, and Help.</li>
+            </ul>
+          </section>
+
+          <section className="help-card">
+            <h3>Version</h3>
+            <div className="help-kv">
+              <span>Current version</span>
+              <b className="mono">v{version || "unknown"}</b>
+            </div>
+            <p className="muted small">
+              The version is reported by the local server via <code>/api/state</code> (from the server package
+              version). The brand bar shows the same value. This page does not make network requests.
+            </p>
+          </section>
+
+          <section className="help-card">
+            <h3>Scope</h3>
+            <p className="muted small">
+              Built for one analyst on a local machine. Multi-user servers, writing to evidence, NSRL hash sets,
+              and a generic SQLite viewer are intentionally not included. PST/OST email archives and compressed
+              qcow2 clusters are not supported.
+            </p>
+          </section>
+        </div>
+      )}
+
+      {tab === "shortcuts" && (
+        <div className="help-body" data-scope="help-shortcuts" onContextMenu={(e) => openMenu(e)}>
+          <div className="help-note">{SHORTCUT_PLATFORM_NOTE}</div>
+          {SHORTCUT_GROUPS.map((group) => {
+            const list = SHORTCUTS.filter((s) => s.group === group);
+            if (list.length === 0) return null;
+            return (
+              <section key={group} className="help-card">
+                <h3>{group}</h3>
+                <table className="tbl help-shortcuts-tbl">
+                  <colgroup>
+                    <col className="col-keys" />
+                    <col />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Shortcut</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((s) => (
+                      <tr key={s.id} className="row">
+                        <td>
+                          <kbd className="kbd">{s.keys}</kbd>
+                        </td>
+                        <td>
+                          <div>{s.label}</div>
+                          {s.note && <div className="muted small">{s.note}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {tab === "tools" && (
+        <div className="help-body" data-scope="help-tools" onContextMenu={(e) => openMenu(e)}>
+          {TOOLS.map((t) => (
+            <section key={t.tab} className="help-card">
+              <h3>{t.tab}</h3>
+              {t.groups.map((g, gi) => (
+                <div key={gi} className="help-tool-group">
+                  {g.sub && <div className="help-tool-sub">{g.sub}</div>}
+                  <ul>
+                    {g.items.map((it, i) => (
+                      <li key={i}>{it}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

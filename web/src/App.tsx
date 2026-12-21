@@ -3,6 +3,7 @@ import {
   api,
   rawUrl,
   token,
+  type CarvedFile,
   type CaseState,
   type Content,
   type GrepResult,
@@ -11,16 +12,19 @@ import {
   type Overview,
   type Source,
   type Tag,
+  type TimelineCluster,
   type TimelineEvent,
   type TreeResult,
   type TriageReport,
 } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
+import { HelpView, type HelpKind } from "./Help";
 import { Landing } from "./Landing";
 import { Preview } from "./Preview";
 import {
   AnnotationsView,
   ArtifactsView,
+  CarvedPreview,
   GrepSummary,
   GrepView,
   OverviewView,
@@ -54,8 +58,18 @@ const TREE_MIN = 460;
 const PREVIEW_MIN = 300;
 const DIVIDER_W = 6;
 
-type Panel = "main" | "overview" | "timeline" | "artifacts" | "annotations" | "triage" | "report" | "grep";
+type Panel = "main" | "overview" | "timeline" | "artifacts" | "annotations" | "triage" | "report" | "help" | "grep";
 type SearchMode = "file" | "content" | "all";
+const PANEL_ORDER: Panel[] = [
+  "main",
+  "overview",
+  "timeline",
+  "artifacts",
+  "annotations",
+  "triage",
+  "report",
+  "help",
+];
 
 export default function App() {
   const [phase, setPhase] = useState<"loading" | "landing" | "workspace">("loading");
@@ -108,6 +122,17 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("forlite.annKind") : null;
     return saved === "notes" ? "notes" : "tags";
   });
+  const [helpKind, setHelpKind] = useState<HelpKind>("about");
+  const [timelineKind, setTimelineKind] = useState<"list" | "cluster">("list");
+  const [timelineRange, setTimelineRange] = useState<{ from: number; to: number } | null>(null);
+  const [timelineCluster, setTimelineCluster] = useState<TimelineCluster | null>(null);
+  const [timelineClusterLoading, setTimelineClusterLoading] = useState(false);
+  const [timelineClusterErr, setTimelineClusterErr] = useState<string | null>(null);
+  const [artKind, setArtKind] = useState<"email" | "web" | "deleted">("email");
+  const [carvedHit, setCarvedHit] = useState<CarvedFile | null>(null);
+  const [carvedExportReq, setCarvedExportReq] = useState<CarvedFile | null>(null);
+  const [carvedDestOpen, setCarvedDestOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[] | null>(null);
   const [tagsList, setTagsList] = useState<Tag[] | null>(null);
   const [annNotes, setAnnNotes] = useState<Note[] | null>(null);
@@ -290,6 +315,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [deleteReq, deletingSource]);
+  // Navigasi shortcut (registry `shortcuts.ts`): Ctrl+1..8 top-level tab,
+  // Alt+1..x sub-tab, / search, ? Help, Ctrl+O add source, Ctrl+B sidebar,
+  // Ctrl+A select all scoped, Ctrl+C copy scoped, Esc tutup overlay teratas.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -299,14 +327,73 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
           t.tagName === "TEXTAREA" ||
           t.tagName === "SELECT" ||
           t.isContentEditable);
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key;
+
+      if (key === "Escape") {
         if (inField) return;
+        // Dialogs and modals keep their own Esc handlers.
+        if (document.querySelector(".modal-backdrop")) return;
+        if (menu) {
+          e.preventDefault();
+          setMenu(null);
+          return;
+        }
+        if (rawHit) {
+          e.preventDefault();
+          setRawHit(null);
+          return;
+        }
+        if (carvedHit) {
+          e.preventDefault();
+          setCarvedHit(null);
+          return;
+        }
+        if (previewOpen) {
+          e.preventDefault();
+          setPreviewOpen(false);
+          return;
+        }
+        return;
+      }
+      if (inField) return;
+
+      // Ctrl/Cmd+1..8: top-level tabs (Main, Overview, Timeline, Artifacts,
+      // Annotations, Triage, Report, Help).
+      if (mod && !e.altKey && /^[1-8]$/.test(key)) {
+        e.preventDefault();
+        const target = PANEL_ORDER[Number(key) - 1];
+        if (target) {
+          setQuery("");
+          setRawHit(null);
+          setPanel(target);
+        }
+        return;
+      }
+      // Alt+1..x: sub-tab inside the active tab.
+      if (e.altKey && !mod && /^[1-9]$/.test(key)) {
+        const n = Number(key);
+        if (panel === "timeline" && n <= 2) {
+          e.preventDefault();
+          setTimelineKind(n === 1 ? "list" : "cluster");
+        } else if (panel === "artifacts" && n <= 3) {
+          e.preventDefault();
+          setArtKind(n === 1 ? "email" : n === 2 ? "web" : "deleted");
+        } else if (panel === "annotations" && n <= 2) {
+          e.preventDefault();
+          setAnnKind(n === 1 ? "tags" : "notes");
+        } else if (panel === "help" && n <= 3) {
+          e.preventDefault();
+          setHelpKind(n === 1 ? "about" : n === 2 ? "shortcuts" : "tools");
+        }
+        return;
+      }
+      if (mod && !e.altKey && key.toLowerCase() === "b") {
         e.preventDefault();
         setSidebarHidden((v) => !v);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
-        if (inField) return;
+      if (mod && !e.altKey && key.toLowerCase() === "a") {
         const scope = activeScopeRef.current;
         if (!scope) return;
         e.preventDefault();
@@ -316,11 +403,43 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         const range = document.createRange();
         range.selectNodeContents(scope);
         sel.addRange(range);
+        return;
+      }
+      if (mod && !e.altKey && key.toLowerCase() === "c") {
+        const scope = activeScopeRef.current;
+        if (!scope) return;
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) return;
+        e.preventDefault();
+        const anchorIn = scope.contains(sel.anchorNode);
+        const focusIn = scope.contains(sel.focusNode);
+        const text = anchorIn && focusIn ? sel.toString() : scope.innerText ?? "";
+        void navigator.clipboard.writeText(text).catch(() => setErr("Clipboard is not available"));
+        return;
+      }
+      if (mod && !e.altKey && key.toLowerCase() === "o") {
+        e.preventDefault();
+        setSidebarHidden(false);
+        setBrowseAddOpen(true);
+        return;
+      }
+      if (key === "/" && !mod && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (key === "?" && !mod && !e.altKey) {
+        e.preventDefault();
+        setQuery("");
+        setRawHit(null);
+        setPanel("help");
+        setHelpKind("shortcuts");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [menu, rawHit, carvedHit, previewOpen, panel]);
 
   // Track center+preview area width to clamp the preview pane.
   useEffect(() => {
@@ -348,6 +467,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setContent(null);
       setPreviewOpen(false);
       setRawHit(null);
+      setCarvedHit(null);
       setQuery("");
       setSearchRes(null);
       setPanel("main");
@@ -427,16 +547,50 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     return () => clearTimeout(t);
   }, [query, searchMode]);
 
-  // Load timeline / tags when the panel opens or the case changes.
+  // Load tags when Annotations opens or the case changes.
   useEffect(() => {
-    if (panel === "timeline") {
-      api<{ events: TimelineEvent[] }>("/api/timeline?limit=500")
-        .then((r) => setTimeline(r.events))
-        .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
-    } else if (panel === "annotations") {
-      reloadTagsIfOpen(true);
-    }
+    if (panel === "annotations") reloadTagsIfOpen(true);
   }, [panel, st, reloadTagsIfOpen]);
+
+  // Timeline: List (optionally range-filtered) or Cluster chart (M10).
+  useEffect(() => {
+    if (panel !== "timeline") return;
+    if (timelineKind === "list") {
+      let cancel = false;
+      const params = new URLSearchParams({ limit: "500" });
+      if (timelineRange) {
+        params.set("from", String(timelineRange.from));
+        params.set("to", String(timelineRange.to));
+        params.set("deleted", "true");
+      }
+      api<{ events: TimelineEvent[] }>(`/api/timeline?${params.toString()}`)
+        .then((r) => {
+          if (!cancel) setTimeline(r.events);
+        })
+        .catch((e) => {
+          if (!cancel) setErr(String(e).replace(/^Error:\s*/, ""));
+        });
+      return () => {
+        cancel = true;
+      };
+    }
+    let cancel = false;
+    setTimelineClusterLoading(true);
+    setTimelineClusterErr(null);
+    api<TimelineCluster>("/api/timeline/cluster")
+      .then((r) => {
+        if (!cancel) setTimelineCluster(r);
+      })
+      .catch((e) => {
+        if (!cancel) setTimelineClusterErr(String(e).replace(/^Error:\s*/, ""));
+      })
+      .finally(() => {
+        if (!cancel) setTimelineClusterLoading(false);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [panel, st, timelineKind, timelineRange]);
 
   // Annotations > Notes: full cross-file list with optional text search.
   useEffect(() => {
@@ -524,6 +678,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     setSelected({ node, volumeId });
     setPreviewOpen(true);
     setRawHit(null);
+    setCarvedHit(null);
     setContent(null);
     const reqId = ++contentReq.current;
     try {
@@ -604,6 +759,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setPanel("main");
       setQuery("");
       setRawHit(null);
+      setCarvedHit(null);
       if (sid !== undefined && sid !== sourceId) setSourceId(sid);
       setRevealId(n.id || null);
       setRevealSeq((v) => v + 1);
@@ -845,12 +1001,65 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     []
   );
 
+  const doExportCarved = useCallback(
+    async (file: CarvedFile, dest: string, overwrite: boolean) => {
+      setExportMsg(`Exporting carved ${file.kind}…`);
+      try {
+        const r = await api<{ path: string; bytes: number }>("/api/artifacts/carved/export", {
+          method: "POST",
+          body: JSON.stringify({
+            volume_id: file.volume_id,
+            offset: file.offset,
+            size: file.size,
+            kind: file.ext,
+            dest_dir: dest,
+            overwrite,
+          }),
+        });
+        setExportMsg(`Exported carved ${file.kind} (${fmtSize(r.bytes)}) → ${r.path}`);
+      } catch (e) {
+        const msg = String(e).replace(/^Error:\s*/, "");
+        if (!overwrite && msg.includes("already exists")) {
+          if (window.confirm(`${msg}\n\nOverwrite the existing target?`)) {
+            await doExportCarved(file, dest, true);
+            return;
+          }
+          setExportMsg(null);
+          return;
+        }
+        setExportMsg(null);
+        setErr(msg);
+      }
+    },
+    []
+  );
+
+  const drillTimeline = useCallback((from: number, to: number) => {
+    setTimelineRange({ from, to });
+    setTimelineKind("list");
+    setTimeline(null);
+  }, []);
+
+  const clearTimelineRange = useCallback(() => {
+    setTimelineRange(null);
+    setTimeline(null);
+  }, []);
+
+  const dataVersion = (st?.sources ?? [])
+    .map(
+      (s) =>
+        `${s.id}:${s.state}:${s.volumes
+          .map((v) => `${v.id}:${v.stats.total}:${v.stats.deleted}:${v.fs_type}`)
+          .join(",")}`
+    )
+    .join("|");
+
   const centerMode: Panel | "search" = query.trim() && panel !== "grep" ? "search" : panel;
 
   const overlay = areaW < TREE_MIN + PREVIEW_MIN + DIVIDER_W;
   const maxPreview = Math.max(PREVIEW_MIN, areaW - TREE_MIN - DIVIDER_W);
   const effPreviewW = Math.min(Math.max(previewWidth, PREVIEW_MIN), maxPreview);
-  const showRight = !!rawHit || (previewOpen && !!selected);
+  const showRight = !!rawHit || !!carvedHit || (previewOpen && !!selected);
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (overlay) return;
@@ -881,6 +1090,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     { key: "annotations", label: "Annotations", title: "Analyst tags and notes added to evidence" },
     { key: "triage", label: "Triage", title: "CTF triage: flags, suspicious names, deleted files" },
     { key: "report", label: "Report", title: "Interactive case report" },
+    { key: "help", label: "Help", title: "About Forlite, keyboard shortcuts, and tools" },
   ];
 
   const placeholder =
@@ -901,7 +1111,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
             <span className="brand-sep">·</span>
             <span className="case-title" title={st?.case_path ?? ""}>{st?.case_title ?? st?.case ?? ""}</span>
             <span className="brand-sep">·</span>
-            <span className="brand-ver">v1.0</span>
+            <span className="brand-ver">v{st?.version ?? "…"}</span>
           </div>
         </div>
         <div className="topbar-row2">
@@ -925,6 +1135,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
           <div className="spacer" />
           <div className="search-bar">
             <input
+              ref={searchInputRef}
               className="input search"
               placeholder={placeholder}
               aria-label="Search evidence"
@@ -1191,13 +1402,39 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 openMenu={openMenu}
               />
             ) : centerMode === "timeline" ? (
-              <TimelineView events={timeline} onOpen={openEntry} seeInMain={seeInMain} openMenu={openMenu} />
+              <TimelineView
+                events={timeline}
+                mode={timelineKind}
+                onModeChange={setTimelineKind}
+                cluster={timelineCluster}
+                clusterLoading={timelineClusterLoading}
+                clusterErr={timelineClusterErr}
+                range={timelineRange}
+                onDrill={drillTimeline}
+                onClearRange={clearTimelineRange}
+                onOpen={openEntry}
+                seeInMain={seeInMain}
+                openMenu={openMenu}
+              />
             ) : centerMode === "artifacts" ? (
               <ArtifactsView
+                kind={artKind}
+                onKindChange={setArtKind}
+                sources={st?.sources ?? []}
+                dataVersion={dataVersion}
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
                 onError={(msg) => setErr(msg)}
+                onCarvedOpen={(f) => {
+                  setCarvedHit(f);
+                  setRawHit(null);
+                  setPreviewOpen(false);
+                }}
+                onExportCarved={(f) => {
+                  setCarvedExportReq(f);
+                  setCarvedDestOpen(true);
+                }}
               />
             ) : centerMode === "annotations" ? (
               <AnnotationsView
@@ -1236,6 +1473,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               <ReportView
                 sourceId={sourceId}
                 onOpen={openEntry}
+                openMenu={openMenu}
+              />
+            ) : centerMode === "help" ? (
+              <HelpView
+                tab={helpKind}
+                onTabChange={setHelpKind}
+                version={st?.version ?? ""}
                 openMenu={openMenu}
               />
             ) : centerMode === "search" ? (
@@ -1331,7 +1575,18 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               style={{ width: overlay ? PREVIEW_MIN : effPreviewW }}
               aria-label="File preview"
             >
-              {rawHit ? (
+              {carvedHit ? (
+                <CarvedPreview
+                  key={`${carvedHit.volume_id}:${carvedHit.offset}:${carvedHit.kind}`}
+                  file={carvedHit}
+                  onClose={() => setCarvedHit(null)}
+                  openMenu={openMenu}
+                  onExport={() => {
+                    setCarvedExportReq(carvedHit);
+                    setCarvedDestOpen(true);
+                  }}
+                />
+              ) : rawHit ? (
                 <RawHitPreview
                   key={`${rawHit.source_id}:${rawHit.offset}`}
                   hit={rawHit}
@@ -1384,6 +1639,25 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
             setExportReq(null);
             setExportLastDir(dest);
             void doExport(req.node, req.volumeId, dest, false);
+          }}
+        />
+      )}
+
+      {carvedDestOpen && carvedExportReq && (
+        <BrowseDialog
+          mode="folder"
+          title={`Export carved ${carvedExportReq.kind} to folder`}
+          initialPath={exportLastDir || addPath.trim()}
+          onClose={() => {
+            setCarvedDestOpen(false);
+            setCarvedExportReq(null);
+          }}
+          onPick={(dest) => {
+            const req = carvedExportReq;
+            setCarvedDestOpen(false);
+            setCarvedExportReq(null);
+            setExportLastDir(dest);
+            void doExportCarved(req, dest, false);
           }}
         />
       )}

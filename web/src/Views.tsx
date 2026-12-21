@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   apiText,
+  carvedRawUrl,
+  type CarvedFile,
+  type CarvedInfo,
+  type CarvedResult,
   type CaseState,
+  type DeletedFile,
+  type DeletedFilesResult,
   type DeletedFinding,
   type EmailScan,
   type EncryptedFinding,
@@ -18,6 +24,7 @@ import {
   type RawSlice,
   type Source,
   type Tag,
+  type TimelineCluster,
   type TimelineEvent,
   type TriageReport,
   type WebScan,
@@ -133,20 +140,210 @@ export function SearchView({
 
 // ---------------- Timeline ----------------
 
+function clusterTick(start: number, bucketSecs: number) {
+  const d = new Date(start * 1000);
+  const p = (x: number) => String(x).padStart(2, "0");
+  if (bucketSecs <= 3600) {
+    return { main: `${p(d.getHours())}:00`, sub: `${p(d.getMonth() + 1)}-${p(d.getDate())}` };
+  }
+  if (bucketSecs <= 86400) {
+    return { main: `${p(d.getMonth() + 1)}-${p(d.getDate())}`, sub: String(d.getFullYear()).slice(2) };
+  }
+  return {
+    main: `${String(d.getFullYear()).slice(2)}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
+    sub: "",
+  };
+}
+
+function ClusterChart({
+  data,
+  onDrill,
+}: {
+  data: TimelineCluster;
+  onDrill: (from: number, to: number) => void;
+}) {
+  const n = data.buckets.length;
+  const [brush, setBrush] = useState<{ i0: number; i1: number } | null>(null);
+  const [drag, setDrag] = useState<{ start: number; moved: boolean } | null>(null);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const [tip, setTip] = useState<{ i: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!drag) return;
+    const up = () => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (!d.moved) {
+        const b = data.buckets[d.start];
+        setBrush(null);
+        setDrag(null);
+        if (b) onDrill(b.start, b.end);
+      } else {
+        setDrag(null);
+      }
+    };
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, [drag, data, onDrill]);
+
+  const padL = 50;
+  const padR = 14;
+  const padT = 14;
+  const plotH = 190;
+  const padB = 42;
+  const plotW = Math.max(640, n * 30);
+  const step = plotW / Math.max(1, n);
+  const barW = Math.min(26, Math.max(8, step - 6));
+  const width = padL + plotW + padR;
+  const height = padT + plotH + padB;
+  const max = Math.max(1, ...data.buckets.map((b) => b.total));
+  const base = padT + plotH;
+  const labelEvery = Math.max(1, Math.ceil(n / 12));
+  const sel = brush ? data.buckets.slice(brush.i0, brush.i1 + 1) : [];
+  const selFrom = sel[0]?.start;
+  const selTo = sel[sel.length - 1]?.end;
+
+  return (
+    <div className="cluster-chart-wrap">
+      <div className="cluster-actions">
+        <div className="tl-legend small">
+          <span><i className="tl-swatch alloc" /> allocated</span>
+          <span><i className="tl-swatch del" /> deleted</span>
+        </div>
+        <div className="spacer" />
+        {brush && selFrom !== undefined && selTo !== undefined ? (
+          <>
+            <span className="range-chip">
+              Selected: <b className="mono">{fmtTime(selFrom)} → {fmtTime(selTo)}</b> ({sel.length} bucket{sel.length === 1 ? "" : "s"})
+            </span>
+            <button
+              className="btn small btn-primary"
+              onClick={() => {
+                const from = selFrom;
+                const to = selTo;
+                setBrush(null);
+                onDrill(from, to);
+              }}
+            >
+              Drill selection
+            </button>
+            <button className="btn small" onClick={() => setBrush(null)}>
+              Reset
+            </button>
+          </>
+        ) : (
+          <span className="muted small">Click a bucket to drill to List · drag across buckets to select a range</span>
+        )}
+      </div>
+      <div className="cluster-scroll">
+        <svg
+          className="cluster-svg"
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="Timeline event cluster chart"
+          onMouseLeave={() => setTip(null)}
+        >
+          <line x1={padL} y1={base} x2={padL + plotW} y2={base} className="cl-axis" />
+          <line x1={padL} y1={padT} x2={padL} y2={base} className="cl-axis" />
+          <text x={padL - 8} y={padT + 8} textAnchor="end" className="cl-label">{max.toLocaleString()}</text>
+          <text x={padL - 8} y={base} textAnchor="end" className="cl-label">0</text>
+          {brush && brush.i1 >= brush.i0 && (
+            <rect
+              className="cl-brush"
+              x={padL + brush.i0 * step}
+              y={padT}
+              width={(brush.i1 - brush.i0 + 1) * step}
+              height={plotH}
+            />
+          )}
+          {data.buckets.map((b, i) => {
+            const x0 = padL + i * step;
+            const x = x0 + (step - barW) / 2;
+            const totalH = (b.total / max) * plotH;
+            const allocH = b.total > 0 ? (b.allocated / b.total) * totalH : 0;
+            const delH = totalH - allocH;
+            const tick = clusterTick(b.start, data.bucket_secs);
+            const show = n <= 16 || i % labelEvery === 0 || i === n - 1;
+            const inBrush = brush && i >= brush.i0 && i <= brush.i1;
+            return (
+              <g
+                key={b.start}
+                className={"cl-bar-g" + (inBrush ? " selected" : "")}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setDrag({ start: i, moved: false });
+                  setBrush({ i0: i, i1: i });
+                }}
+                onPointerEnter={() => {
+                  const d = dragRef.current;
+                  if (!d) return;
+                  const moved = d.moved || d.start !== i;
+                  setDrag({ start: d.start, moved });
+                  setBrush({ i0: Math.min(d.start, i), i1: Math.max(d.start, i) });
+                }}
+                onMouseMove={(e) => setTip({ i, x: e.clientX, y: e.clientY })}
+                onMouseLeave={() => setTip((t) => (t && t.i === i ? null : t))}
+              >
+                <rect x={x0} y={padT} width={step} height={plotH} fill="transparent" />
+                {delH > 0 && <rect className="cl-seg del" x={x} y={base - allocH - delH} width={barW} height={delH} rx={1} />}
+                {allocH > 0 && <rect className="cl-seg alloc" x={x} y={base - allocH} width={barW} height={allocH} rx={1} />}
+                {totalH > 0 && <rect x={x} y={base - totalH} width={barW} height={totalH} fill="transparent" stroke="var(--line-soft)" rx={1} />}
+                {show && (
+                  <>
+                    <text x={x0 + step / 2} y={base + 16} textAnchor="middle" className="cl-label main">{tick.main}</text>
+                    {tick.sub && <text x={x0 + step / 2} y={base + 28} textAnchor="middle" className="cl-label sub">{tick.sub}</text>}
+                  </>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      {tip && data.buckets[tip.i] && (
+        <div className="cluster-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
+          <div className="mono">{fmtTime(data.buckets[tip.i].start)} → {fmtTime(data.buckets[tip.i].end)}</div>
+          <div><b>{data.buckets[tip.i].total.toLocaleString()}</b> events · {data.buckets[tip.i].allocated.toLocaleString()} allocated · {data.buckets[tip.i].deleted.toLocaleString()} deleted</div>
+          <div className="muted small">Click to drill to List · drag for a range</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function TimelineView({
   events,
+  mode,
+  onModeChange,
+  cluster,
+  clusterLoading,
+  clusterErr,
+  range,
+  onDrill,
+  onClearRange,
   onOpen,
   seeInMain,
   openMenu,
 }: {
   events: TimelineEvent[] | null;
+  mode: "list" | "cluster";
+  onModeChange: (m: "list" | "cluster") => void;
+  cluster: TimelineCluster | null;
+  clusterLoading: boolean;
+  clusterErr: string | null;
+  range: { from: number; to: number } | null;
+  onDrill: (from: number, to: number) => void;
+  onClearRange: () => void;
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
 }) {
-  if (events === null) return <div className="muted pad">Loading timeline…</div>;
-  if (events.length === 0)
-    return <div className="muted pad">No files with a modified time (or all are deleted/outside the range).</div>;
   const toNode = (ev: TimelineEvent): Node => ({
     id: ev.node_id,
     inode: ev.inode,
@@ -166,59 +363,126 @@ export function TimelineView({
     source_id: ev.source_id,
   });
   return (
-    <div
-      className="tablewrap"
-      data-scope="timeline"
-      onContextMenu={(e) => openMenu(e)}
-    >
-      <div className="result-head">{events.length} events (newest modified first)</div>
-      <table className="tbl timeline-tbl">
-        <colgroup>
-          <col className="col-time" />
-          <col />
-          <col className="col-size" />
-          <col className="col-src" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Time</th>
-            <th>Name / Path</th>
-            <th className="num">Size</th>
-            <th>Source</th>
-          </tr>
-        </thead>
-        <tbody>
-          {events.map((ev) => {
-            const n = toNode(ev);
-            return (
-              <tr
-                key={`${ev.volume_id}-${ev.node_id}`}
-                className={"row" + (ev.deleted ? " deleted" : "")}
-                {...rowProps(() => onOpen(n))}
-                onContextMenu={(e) =>
-                  openMenu(e, {
-                    copyText: `${fmtTime(ev.mtime)}  ${ev.path}  ${fmtSize(ev.size)}  #${ev.source_id}`,
-                    extra: [seeInMainItem(n, seeInMain)],
-                  })
-                }
-              >
-                <td className="mono nowrap tl-time" title={fmtTimeFull(ev.mtime)}>{fmtTime(ev.mtime)}</td>
-                <td className="namecell">
-                  <div className="name-line">
-                    {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                    <span className="path-text" title={ev.path}>
-                      {ev.path}
-                    </span>
-                    {ev.deleted && <span className="tag-del">deleted</span>}
-                  </div>
-                </td>
-                <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
-                <td className="mono">#{ev.source_id}</td>
+    <div className="timeline-wrap">
+      <div className="triage-toolbar timeline-toolbar">
+        <div className="subtabs" role="tablist" aria-label="Timeline views">
+          <button
+            className={"subtab" + (mode === "list" ? " active" : "")}
+            onClick={() => onModeChange("list")}
+            aria-pressed={mode === "list"}
+          >
+            List
+          </button>
+          <button
+            className={"subtab" + (mode === "cluster" ? " active" : "")}
+            onClick={() => onModeChange("cluster")}
+            aria-pressed={mode === "cluster"}
+          >
+            Cluster
+          </button>
+        </div>
+        <div className="spacer" />
+        {mode === "list" && range && (
+          <>
+            <span className="range-chip" title="Timeline is filtered by a Cluster bucket">
+              Range: <b className="mono">{fmtTime(range.from)} → {fmtTime(range.to)}</b>
+            </span>
+            <button className="btn small" onClick={onClearRange}>
+              Clear filter
+            </button>
+          </>
+        )}
+        {mode === "cluster" && <span className="muted small">Event Cluster · events per active time bucket</span>}
+      </div>
+
+      {mode === "cluster" ? (
+        <div className="cluster-wrap" data-scope="timeline-cluster" onContextMenu={(e) => openMenu(e)}>
+          {clusterErr && <div className="muted pad err">{clusterErr}</div>}
+          {clusterLoading && !cluster && <div className="muted pad">Loading timeline cluster…</div>}
+          {!clusterLoading && !clusterErr && cluster && cluster.buckets.length === 0 && (
+            <div className="muted pad">No dated files to cluster.</div>
+          )}
+          {cluster && cluster.buckets.length > 0 && (
+            <>
+              <div className="cluster-meta muted small">
+                {cluster.dated_files.toLocaleString()} dated files · {cluster.buckets.length} active bucket
+                {cluster.buckets.length === 1 ? "" : "s"} · bucket size{" "}
+                {cluster.bucket_secs >= 86400
+                  ? `${Math.round(cluster.bucket_secs / 86400)}d`
+                  : `${Math.round(cluster.bucket_secs / 60)}m`}
+                {cluster.min && cluster.max ? ` · ${fmtTime(cluster.min)} → ${fmtTime(cluster.max)}` : ""}
+                {cluster.notes.map((n, i) => (
+                  <div key={i} className="note">{n}</div>
+                ))}
+              </div>
+              <ClusterChart data={cluster} onDrill={onDrill} />
+            </>
+          )}
+        </div>
+      ) : events === null ? (
+        <div className="muted pad">Loading timeline…</div>
+      ) : events.length === 0 ? (
+        <div className="muted pad">
+          {range
+            ? "No files in this time range."
+            : "No files with a modified time (or all are deleted/outside the range)."}
+        </div>
+      ) : (
+        <div
+          className="tablewrap"
+          data-scope="timeline"
+          onContextMenu={(e) => openMenu(e)}
+        >
+          <div className="result-head">{events.length} events (newest modified first)</div>
+          <table className="tbl timeline-tbl">
+            <colgroup>
+              <col className="col-time" />
+              <col />
+              <col className="col-size" />
+              <col className="col-src" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Name / Path</th>
+                <th className="num">Size</th>
+                <th>Source</th>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            </thead>
+            <tbody>
+              {events.map((ev) => {
+                const n = toNode(ev);
+                return (
+                  <tr
+                    key={`${ev.volume_id}-${ev.node_id}`}
+                    className={"row" + (ev.deleted ? " deleted" : "")}
+                    {...rowProps(() => onOpen(n))}
+                    onContextMenu={(e) =>
+                      openMenu(e, {
+                        copyText: `${fmtTime(ev.mtime)}  ${ev.path}  ${fmtSize(ev.size)}  #${ev.source_id}`,
+                        extra: [seeInMainItem(n, seeInMain)],
+                      })
+                    }
+                  >
+                    <td className="mono nowrap tl-time" title={fmtTimeFull(ev.mtime)}>{fmtTime(ev.mtime)}</td>
+                    <td className="namecell">
+                      <div className="name-line">
+                        {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
+                        <span className="path-text" title={ev.path}>
+                          {ev.path}
+                        </span>
+                        {ev.deleted && <span className="tag-del">deleted</span>}
+                      </div>
+                    </td>
+                    <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
+                    <td className="mono">#{ev.source_id}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -2290,26 +2554,55 @@ export function OverviewView({
   );
 }
 
-// ---------------- Artifacts (M9) ----------------
+// ---------------- Artifacts (M9 + M10 Deleted + M11 Carved) ----------------
 
 export function ArtifactsView({
   initialKind = "email",
+  kind: kindProp,
+  onKindChange,
+  sources,
+  dataVersion,
   onOpen,
   seeInMain,
   openMenu,
   onError,
+  onCarvedOpen,
+  onExportCarved,
 }: {
-  initialKind?: "email" | "web";
+  initialKind?: "email" | "web" | "deleted";
+  kind?: "email" | "web" | "deleted";
+  onKindChange?: (k: "email" | "web" | "deleted") => void;
+  sources: Source[];
+  dataVersion: string;
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
   onError: (msg: string) => void;
+  onCarvedOpen: (f: CarvedFile) => void;
+  onExportCarved: (f: CarvedFile) => void;
 }) {
-  const [kind, setKind] = useState<"email" | "web">(initialKind);
+  const [innerKind, setInnerKind] = useState<"email" | "web" | "deleted">(initialKind);
+  const kind = kindProp ?? innerKind;
+  const setKind = (k: "email" | "web" | "deleted") => {
+    setInnerKind(k);
+    onKindChange?.(k);
+  };
   const [seg, setSeg] = useState<"history" | "downloads" | "bookmarks" | "search">("history");
   const [email, setEmail] = useState<EmailScan | null>(null);
   const [web, setWeb] = useState<WebScan | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [deleted, setDeleted] = useState<DeletedFilesResult | null>(null);
+  const [delLoading, setDelLoading] = useState(false);
+  const [delErr, setDelErr] = useState<string | null>(null);
+  const [delQ, setDelQ] = useState("");
+  const [delSource, setDelSource] = useState<number | null>(null);
+  const [delSeq, setDelSeq] = useState(0);
+  const delReq = useRef(0);
+
+  const [carved, setCarved] = useState<CarvedResult | null>(null);
+  const [carveBusy, setCarveBusy] = useState(false);
+  const [carveErr, setCarveErr] = useState<string | null>(null);
 
   const load = async (k: "email" | "web") => {
     setBusy(true);
@@ -2329,6 +2622,69 @@ export function ArtifactsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind]);
 
+  // Delete list (M10): reads node.deleted=1 from the case index, with text
+  // and source filters. Never recovers or writes anything.
+  useEffect(() => {
+    if (kind !== "deleted") return;
+    const id = ++delReq.current;
+    const t = setTimeout(async () => {
+      setDelLoading(true);
+      setDelErr(null);
+      try {
+        const params = new URLSearchParams({ limit: "1000" });
+        const q = delQ.trim();
+        if (q) params.set("q", q);
+        if (delSource != null) params.set("source_id", String(delSource));
+        const r = await api<DeletedFilesResult>(`/api/artifacts/deleted?${params.toString()}`);
+        if (id === delReq.current) setDeleted(r);
+      } catch (e) {
+        if (id === delReq.current) setDelErr(String(e).replace(/^Error:\s*/, ""));
+      } finally {
+        if (id === delReq.current) setDelLoading(false);
+      }
+    }, delQ.trim() ? 220 : 0);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [kind, delQ, delSource, dataVersion, delSeq]);
+
+  useEffect(() => {
+    if (delSource != null && !sources.some((s) => s.id === delSource)) setDelSource(null);
+  }, [sources, delSource]);
+
+  // Carved results are tied to the indexed volumes; drop them when data changes.
+  useEffect(() => {
+    setCarved(null);
+    setCarveErr(null);
+  }, [dataVersion]);
+
+  const runCarve = async () => {
+    setCarveBusy(true);
+    setCarveErr(null);
+    try {
+      const r = await api<CarvedResult>("/api/artifacts/carved", {
+        method: "POST",
+        body: JSON.stringify({ max_files: 500 }),
+      });
+      setCarved(r);
+    } catch (e) {
+      setCarveErr(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setCarveBusy(false);
+    }
+  };
+
+  const scannableVolumes = sources.reduce(
+    (n, s) =>
+      n +
+      (s.state === "ready"
+        ? s.volumes.filter((v) => !v.luks_locked && v.fs_type !== "luks" && v.fs_type !== "unknown")
+            .length
+        : 0),
+    0
+  );
+  const canCarve = scannableVolumes > 0;
+
   const mkNode = (source_id: number, volume_id: number, path: string, node_id: number, size = 0): Node => ({
     id: node_id,
     inode: 0,
@@ -2344,6 +2700,31 @@ export function ArtifactsView({
     volume_id,
     source_id,
   });
+
+  const deletedNode = (d: DeletedFile): Node => ({
+    id: d.node_id,
+    inode: d.inode,
+    name: d.name,
+    path: d.path,
+    kind: d.kind,
+    size: d.size,
+    mode: d.mode,
+    uid: d.uid,
+    gid: d.gid,
+    atime: d.atime,
+    mtime: d.mtime,
+    ctime: d.ctime,
+    crtime: d.crtime,
+    deleted: true,
+    volume_id: d.volume_id,
+    source_id: d.source_id,
+  });
+
+  const rescan = () => {
+    if (kind === "email") void load("email");
+    else if (kind === "web") void load("web");
+    else setDelSeq((v) => v + 1);
+  };
 
   const counts = {
     email: email?.messages.length ?? 0,
@@ -2363,10 +2744,27 @@ export function ArtifactsView({
           <button className={"subtab" + (kind === "web" ? " active" : "")} onClick={() => setKind("web")}>
             Web <span className="count">{web ? counts.history + counts.downloads + counts.bookmarks + counts.search : "…"}</span>
           </button>
+          <button className={"subtab" + (kind === "deleted" ? " active" : "")} onClick={() => setKind("deleted")}>
+            Deleted <span className="count">{deleted ? deleted.total : "…"}</span>
+          </button>
         </div>
         <div className="spacer" />
-        <button className="btn small" onClick={() => void load(kind)} disabled={busy}>
-          {busy ? "Scanning…" : "Rescan"}
+        {kind === "deleted" && canCarve && (
+          <button
+            className="btn small btn-primary"
+            onClick={() => void runCarve()}
+            disabled={carveBusy}
+            title="Scan readable volumes for JPEG, PNG, PDF, and ZIP signatures (native Rust)"
+          >
+            {carveBusy ? "Carving…" : "Carve"}
+          </button>
+        )}
+        <button
+          className="btn small"
+          onClick={rescan}
+          disabled={busy || (kind === "deleted" && delLoading)}
+        >
+          {busy || (kind === "deleted" && delLoading) ? "Scanning…" : "Rescan"}
         </button>
       </div>
 
@@ -2545,6 +2943,362 @@ export function ArtifactsView({
           )}
         </>
       )}
+
+      {kind === "deleted" && (
+        <div className="deleted-wrap">
+          <div className="deleted-toolbar">
+            <input
+              className="input ann-search"
+              placeholder="Filter deleted files…"
+              aria-label="Filter deleted files"
+              value={delQ}
+              onChange={(e) => setDelQ(e.target.value)}
+            />
+            <label className="chk">
+              Source
+              <select
+                className="input mini-select"
+                value={delSource ?? ""}
+                aria-label="Filter deleted files by source"
+                onChange={(e) => setDelSource(e.target.value ? Number(e.target.value) : null)}
+              >
+                <option value="">All sources</option>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    #{s.id} {s.path.split("/").pop() || s.path}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="muted small">
+              {delLoading
+                ? "Loading…"
+                : deleted
+                  ? `${deleted.files.length} of ${deleted.total} deleted file${deleted.total === 1 ? "" : "s"}`
+                  : ""}
+            </span>
+          </div>
+          {delErr && <div className="muted pad err">{delErr}</div>}
+          {delLoading && !deleted && <div className="muted pad">Loading deleted files…</div>}
+          {deleted && deleted.files.length === 0 && (
+            <div className="muted pad">
+              {delQ.trim() || delSource != null
+                ? "No deleted files match the filter."
+                : "No deleted files were indexed in this case."}
+            </div>
+          )}
+          {deleted && deleted.files.length > 0 && (
+            <div className="tablewrap" data-scope="deleted" onContextMenu={(e) => openMenu(e)}>
+              <table className="tbl artifacts-tbl deleted-tbl">
+                <colgroup>
+                  <col className="col-time" />
+                  <col />
+                  <col className="col-size" />
+                  <col className="col-srcfile" />
+                  <col className="col-src" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Modified</th>
+                    <th>Path</th>
+                    <th className="num">Size</th>
+                    <th>Volume</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {deleted.files.map((d) => {
+                    const n = deletedNode(d);
+                    return (
+                      <tr
+                        key={`${d.volume_id}-${d.node_id}`}
+                        className="row deleted"
+                        {...rowProps(() => onOpen(n))}
+                        onContextMenu={(e) =>
+                          openMenu(e, {
+                            copyText: d.path,
+                            extra: [seeInMainItem(n, seeInMain)],
+                          })
+                        }
+                      >
+                        <td className="mono nowrap" title={fmtTimeFull(d.mtime)}>{fmtTime(d.mtime)}</td>
+                        <td className="namecell">
+                          <div className="name-line">
+                            <FileIcon />
+                            <span className="path-text" title={d.path}>{d.path}</span>
+                            <span className="tag-del">deleted</span>
+                          </div>
+                        </td>
+                        <td className="num">{fmtSize(d.size)}</td>
+                        <td className="mono ellip">
+                          #{d.volume_id} {d.fs_type ?? ""}
+                          {d.volume_label ? ` · ${d.volume_label}` : ""}
+                        </td>
+                        <td className="mono">#{d.source_id}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <section className="carved-sec" data-scope="carved-list" onContextMenu={(e) => openMenu(e)}>
+            <div className="carved-head">
+              <h3>
+                Carved files{" "}
+                {carved && <span className="muted small">({carved.files.length})</span>}
+              </h3>
+              <div className="spacer" />
+              {carved && (
+                <span className="muted small">
+                  {carved.volumes_scanned} volume{carved.volumes_scanned === 1 ? "" : "s"} scanned ·{" "}
+                  {fmtSize(carved.scanned_bytes)} scanned · {fmtSize(carved.total_bytes)} carved ·{" "}
+                  {carved.elapsed_ms} ms{carved.truncated ? " · truncated" : ""}
+                </span>
+              )}
+            </div>
+            {carveBusy && (
+              <div className="muted pad">Carving readable volumes for JPEG, PNG, PDF, and ZIP signatures…</div>
+            )}
+            {carveErr && <div className="muted pad err">{carveErr}</div>}
+            {!carved && !carveBusy && !carveErr && (
+              <div className="muted small pad">
+                {canCarve
+                  ? "No carve run yet. Click Carve to scan readable volumes for JPEG, PNG, PDF, and ZIP signatures."
+                  : "No readable volume is available to scan."}
+              </div>
+            )}
+            {carved && carved.notes.length > 0 && (
+              <div className="artifact-meta muted small">
+                {carved.notes.map((n, i) => (
+                  <div key={i} className="note">{n}</div>
+                ))}
+              </div>
+            )}
+            {carved && carved.files.length === 0 && <div className="muted pad">No carved files found.</div>}
+            {carved && carved.files.length > 0 && (
+              <div className="tablewrap">
+                <table className="tbl artifacts-tbl carved-tbl">
+                  <colgroup>
+                    <col className="col-kind" />
+                    <col className="col-off" />
+                    <col className="col-size" />
+                    <col className="col-srcfile" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th className="num">Offset</th>
+                      <th className="num">Size</th>
+                      <th>Volume / Source</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {carved.files.map((f) => (
+                      <tr
+                        key={`${f.volume_id}-${f.offset}-${f.kind}`}
+                        className="row carved-row"
+                        {...rowProps(() => onCarvedOpen(f))}
+                        onContextMenu={(e) =>
+                          openMenu(e, {
+                            copyText: `carved ${f.kind} offset=0x${f.offset.toString(16)} size=${f.size} volume=#${f.volume_id}`,
+                            extra: [
+                              { label: "Export…", onClick: () => onExportCarved(f) },
+                            ],
+                          })
+                        }
+                      >
+                        <td>
+                          <span className="reason-chip carved-chip">carved</span>{" "}
+                          <span className="mono small">{f.kind}</span>
+                        </td>
+                        <td className="num mono">0x{f.offset.toString(16)}</td>
+                        <td className="num mono">{fmtSize(f.size)}</td>
+                        <td className="mono ellip">vol #{f.volume_id} · src #{f.source_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------- M11 Carved preview (right panel) ----------------
+
+export function CarvedPreview({
+  file,
+  onClose,
+  openMenu,
+  onExport,
+}: {
+  file: CarvedFile;
+  onClose: () => void;
+  openMenu: OpenMenu;
+  onExport: () => void;
+}) {
+  const [info, setInfo] = useState<CarvedInfo | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancel = false;
+    setLoading(true);
+    setErr(null);
+    setInfo(null);
+    const params = new URLSearchParams({
+      volume_id: String(file.volume_id),
+      offset: String(file.offset),
+      size: String(file.size),
+      kind: file.ext,
+    });
+    api<CarvedInfo>(`/api/artifacts/carved/info?${params.toString()}`)
+      .then((r) => {
+        if (!cancel) setInfo(r);
+      })
+      .catch((e) => {
+        if (!cancel) setErr(String(e).replace(/^Error:\s*/, ""));
+      })
+      .finally(() => {
+        if (!cancel) setLoading(false);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [file.volume_id, file.offset, file.size, file.ext]);
+
+  const raw = carvedRawUrl(file.volume_id, file.offset, file.size, file.ext);
+  const name = `carved_${file.offset.toString(16)}.${file.ext}`;
+
+  return (
+    <div className="pv carved-preview" data-scope="carved-preview">
+      <div className="pv-head">
+        <div className="pv-title">
+          <div className="pv-name">
+            <FileIcon />
+            <span title={name}>{name}</span>
+          </div>
+          <div className="pv-path mono">
+            volume #{file.volume_id} · offset 0x{file.offset.toString(16)} · {fmtSize(file.size)}
+          </div>
+        </div>
+        <div className="pv-head-tags">
+          <span className="pv-badge warn">carved</span>
+        </div>
+        <button className="icon-btn pv-close" onClick={onClose} aria-label="Close preview" title="Close preview">
+          ×
+        </button>
+      </div>
+
+      <div
+        className="pv-meta grouped"
+        data-scope="carved-meta"
+        onContextMenu={(e) =>
+          openMenu(e, {
+            copyText: [
+              `Type: ${info?.file_type ?? file.kind}`,
+              `MIME: ${info?.mime ?? ""}`,
+              `Offset: 0x${file.offset.toString(16)} (${file.offset})`,
+              `Size: ${file.size}`,
+              `Volume: #${file.volume_id}`,
+              `Source: #${file.source_id}`,
+            ].join("\n"),
+          })
+        }
+      >
+        <div className="pv-group">
+          <div className="pv-group-title">Carved item</div>
+          <div className="pv-grid three">
+            <div>
+              <label>Type</label>
+              <span>{info?.file_type ?? file.kind}</span>
+            </div>
+            <div>
+              <label>MIME</label>
+              <span className="mono" title={info?.mime ?? ""}>{info?.mime ?? "…"}</span>
+            </div>
+            <div>
+              <label>Size</label>
+              <span className="mono">{fmtSize(file.size)}</span>
+            </div>
+            <div>
+              <label>Offset</label>
+              <span className="mono">0x{file.offset.toString(16)}</span>
+            </div>
+            <div>
+              <label>Volume</label>
+              <span className="mono">#{file.volume_id}</span>
+            </div>
+            <div>
+              <label>Source</label>
+              <span className="mono">#{file.source_id}</span>
+            </div>
+          </div>
+        </div>
+        <div className="pv-group">
+          <div className="pv-group-title">Export</div>
+          <div className="pv-hash-row">
+            <span className="muted small">
+              Read on demand from the logical volume at this offset. The evidence is read-only.
+            </span>
+            <button className="btn small" onClick={onExport} title="Export this carved file to a host folder">
+              Export…
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="pv-main">
+        <div className="tabs" role="tablist" aria-label="Carved preview">
+          <span className="tab active">Preview</span>
+        </div>
+        <div className="pv-body">
+          <div
+            className="pv-scope carved-body"
+            data-scope="carved-body"
+            onContextMenu={(e) => openMenu(e)}
+          >
+            {loading && <div className="muted pad">Reading carved file…</div>}
+            {err && <div className="muted pad err">{err}</div>}
+            {info && info.mode === "image" && (
+              <div className="image-view">
+                <div className="viewer-toolbar">
+                  <span className="muted small">
+                    {info.file_type} · {fmtSize(info.size)} · offset 0x{info.offset.toString(16)}
+                  </span>
+                </div>
+                <div className="image-stage">
+                  <img
+                    className="image-preview"
+                    src={raw}
+                    alt={`carved ${info.kind}`}
+                    style={{ maxWidth: "100%", maxHeight: "100%" }}
+                  />
+                </div>
+              </div>
+            )}
+            {info && info.mode === "pdf" && (
+              <iframe className="doc-pdf" title="Carved PDF preview" src={raw} />
+            )}
+            {info && info.mode === "text" && <pre className="textview">{info.text ?? ""}</pre>}
+            {info && info.mode === "binary" && (
+              <>
+                <div className="viewer-toolbar">
+                  <span className="muted small">
+                    {info.file_type} · hex preview{info.truncated ? " (truncated)" : ""}
+                  </span>
+                </div>
+                <HexDump bytes={b64ToBytes(info.data_base64)} />
+              </>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

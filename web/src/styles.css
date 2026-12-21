@@ -3787,3 +3787,285 @@ body.resizing-row {
   color: var(--muted);
   white-space: nowrap;
 }
+
+/* ---------- M10 Timeline List | Cluster ---------- */
+.timeline-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.timeline-wrap > .tablewrap {
+  flex: 1;
+  min-height: 0;
+}
+.timeline-toolbar {
+  flex: none;
+}
+.range-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.cluster-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cluster-meta {
+  flex: none;
+}
+.cluster-chart-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cluster-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 26px;
+}
+.cluster-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+.cluster-svg {
+  display: block;
+  user-select: none;
+  touch-action: none;
+}
+.cl-axis {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.cl-label {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.cl-label.main {
+  fill: var(--text);
+  font-weight: 600;
+}
+.cl-label.sub {
+  font-size: 9px;
+}
+.cl-brush {
+  fill: var(--accent);
+  opacity: 0.12;
+  pointer-events: none;
+}
+.cl-bar-g {
+  cursor: pointer;
+}
+.cl-bar-g:hover .cl-seg {
+  opacity: 0.85;
+}
+.cl-seg.alloc {
+  fill: var(--chart-alloc);
+}
+.cl-seg.del {
+  fill: var(--chart-del);
+}
+.cluster-tip {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  max-width: 320px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+/* ---------- M10/M11 Deleted + Carved artifacts ---------- */
+.deleted-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.deleted-wrap .tablewrap {
+  flex: none;
+  overflow: visible;
+  min-height: 0;
+}
+.deleted-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-soft);
+  flex: none;
+}
+.deleted-tbl .path-text,
+.deleted-tbl td.mono {
+  font-size: 11.5px;
+}
+.carved-sec {
+  margin: 12px 12px 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  flex: none;
+  overflow: hidden;
+}
+.carved-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-soft);
+}
+.carved-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.carved-sec .tablewrap {
+  overflow: visible;
+}
+.carved-sec .artifact-meta {
+  border-bottom: 1px solid var(--line-soft);
+}
+.tbl col.col-kind {
+  width: 150px;
+}
+.tbl col.col-off {
+  width: 150px;
+}
+.carved-row .carved-chip,
+.carved-preview .pv-badge {
+  background: var(--surface);
+}
+.carved-chip {
+  font-weight: 600;
+}
+.carved-body {
+  min-height: 0;
+}
+
+/* ---------- M10 Help tab ---------- */
+.help-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.help-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.help-card {
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.help-card h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.help-card p {
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.help-card p:last-child,
+.help-card ul:last-child {
+  margin-bottom: 0;
+}
+.help-card ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.45;
+}
+.help-about-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.help-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.help-kv {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.help-kv span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.help-note {
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+}
+.help-shortcuts-tbl col.col-keys {
+  width: 180px;
+}
+.kbd {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+.help-tool-group + .help-tool-group {
+  margin-top: 8px;
+}
+.help-tool-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+

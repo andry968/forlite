@@ -2,6 +2,7 @@ pub mod archive;
 pub mod cache;
 pub mod carve;
 pub mod cases;
+pub mod cluster;
 pub mod compress;
 pub mod cpio;
 pub mod db;

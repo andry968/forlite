@@ -99,6 +99,7 @@ export type CaseState = {
   case_id?: string | null;
   case_title?: string;
   case_path?: string;
+  version?: string;
   sources: Source[];
 };
 
@@ -114,6 +115,7 @@ export type CaseList = {
   cases: CaseInfo[];
   active: string | null;
   active_title: string | null;
+  version?: string;
 };
 
 export type TreeResult = { nodes: Node[] };
@@ -437,6 +439,88 @@ export type Overview = {
   triage_report?: TriageReport | null;
 };
 
+// ---------------- M10 Timeline Cluster ----------------
+
+export type ClusterBucket = {
+  start: number;
+  end: number;
+  allocated: number;
+  deleted: number;
+  total: number;
+};
+export type TimelineCluster = {
+  generated_at: number;
+  source_id?: number | null;
+  from?: number | null;
+  to?: number | null;
+  min: number | null;
+  max: number | null;
+  bucket_secs: number;
+  dated_files: number;
+  buckets: ClusterBucket[];
+  notes: string[];
+};
+
+// ---------------- M10/M11 Deleted + Carved artifacts ----------------
+
+export type DeletedFile = {
+  node_id: number;
+  volume_id: number;
+  source_id: number;
+  inode: number;
+  name: string;
+  path: string;
+  kind: number;
+  size: number;
+  mode: number;
+  uid: number;
+  gid: number;
+  atime: number;
+  mtime: number;
+  ctime: number;
+  crtime: number;
+  deleted: boolean;
+  fs_type?: string;
+  volume_label?: string | null;
+};
+export type DeletedFilesResult = { total: number; files: DeletedFile[] };
+
+export type CarvedFile = {
+  volume_id: number;
+  source_id: number;
+  kind: string;
+  ext: string;
+  offset: number;
+  size: number;
+  preview_url?: string;
+};
+export type CarvedResult = {
+  volumes_scanned: number;
+  volumes_skipped: number;
+  scanned_bytes: number;
+  total_bytes: number;
+  truncated: boolean;
+  elapsed_ms: number;
+  files: CarvedFile[];
+  notes: string[];
+};
+export type CarvedInfo = {
+  volume_id: number;
+  source_id: number;
+  kind: string;
+  ext: string;
+  offset: number;
+  size: number;
+  mime: string;
+  file_type: string;
+  category: string;
+  mode: "text" | "image" | "pdf" | "binary";
+  truncated: boolean;
+  text: string | null;
+  data_base64: string;
+  preview_url: string;
+};
+
 // ---------------- M9 Artifacts ----------------
 
 export type EmailSummary = {
@@ -538,6 +622,17 @@ export type WebScan = {
 };
 
 export const token = new URLSearchParams(location.search).get("token") ?? "";
+
+export function carvedRawUrl(volumeId: number, offset: number, size: number, kind: string): string {
+  const p = new URLSearchParams({
+    volume_id: String(volumeId),
+    offset: String(offset),
+    size: String(size),
+    kind,
+    token,
+  });
+  return `/api/artifacts/carved/raw?${p.toString()}`;
+}
 
 export function rawUrl(volumeId: number, path: string, opts?: { download?: boolean }): string {
   const p = new URLSearchParams({

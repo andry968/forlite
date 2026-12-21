@@ -66,11 +66,13 @@ forensik/CTF:
     (bukan langsung workspace). New case = nama case + path evidence (+Browse),
     Open case = daftar case tersimpan dengan resume opt-in dan hapus case.
     Close case kembali ke landing. Referensi tata letak: `evtx_workbench`.
-13. **Shell UI**: baris paling atas hanya `Forlite · <nama case> · v1.0`.
+13. **Shell UI**: baris paling atas `Forlite · <nama case> · v<versi>`
+    (versi dari `/api/state` / `CARGO_PKG_VERSION`, bukan hardcode).
     Baris kedua: navigasi teks rata kiri (tanpa background button)
-    `Main | Overview | Timeline | Artifacts | Annotations | Triage | Report`
-    (`Artifacts` ditambahkan M9 untuk daftar email/web; tab `Annotations`
-    berisi sub-tab `Tags | Notes`), dan search bar rata kanan. **Grep tidak
+    `Main | Overview | Timeline | Artifacts | Annotations | Triage | Report | Help`
+    (`Artifacts` = `Email | Web | Deleted`; `Timeline` = `List | Cluster`;
+    tab `Annotations` berisi sub-tab `Tags | Notes`; `Help` = `About |
+    Shortcuts | Tools`), dan search bar rata kanan. **Grep tidak
     lagi jadi tab utama**: karena `Search` (indeks) dan `Grep` (scan byte
     mentah) beda fungsi, raw scan dipertahankan sebagai aksi sekunder "Raw
     scan" di search bar + CLI `forlite grep`. Toggle sidebar kiri
@@ -95,9 +97,7 @@ forensik/CTF:
     seluruh overview. Data dari `/api/overview` yang ringan dan di-cache;
     grafik SVG inline tanpa library chart berat; palet warna bervariasi dan
     cerah (bukan semua biru/pastel). Disetujui user.
-18. **Urutan roadmap**: **Mx (desktop & UX polish) adalah milestone paling
-    akhir**. Milestone M5–M9 lalu M10 (MCP server, opsional) dikerjakan
-    berurutan; backlog (format/forensik, artefak opsional, v2) berada di luar
+18. **Urutan roadmap**: **M5–M11 selesai, lalu M12 (MCP server), M13 (Tauri desktop app), dan M14 (Desktop features & Shortcuts).** Urutan selanjutnya: M12 → M13 → M14.
     milestone dan tidak dijadwalkan.
 19. **Context menu klik kanan custom**: menu dasar ada **Copy** dan **Select
     all**; select all **hanya berlaku di section tempat klik kanan** (scope
@@ -131,7 +131,9 @@ crates/forcore/   library inti (tanpa UI)
   ntfs.rs         MFT, fixup USA, atribut, data runs, ADS, file terhapus
   fat.rs          FAT12/16/32, LFN, subdir, entri terhapus
   exfat.rs        exFAT, rantai FAT/kontigu, entri terhapus
-  carve.rs        carver signature jpg/png/pdf/zip streaming via View
+  carve.rs        carver signature jpg/png/pdf/zip streaming via View + scan/
+                  extract_at/export_at untuk preview UI (M11)
+  cluster.rs      (M10) agregasi timeline per bucket waktu untuk /api/timeline/cluster
   compress.rs     helper dekompresi bersama
   scan.rs         Aho-Corasick paralel di file image (raw grep)
   textindex.rs    ekstraksi teks file -> FTS5
@@ -152,9 +154,10 @@ crates/forcore/   library inti (tanpa UI)
   email.rs        (M9) parser EML/MBOX + daftar pesan lintas file
   web.rs          (M9) Chrome/Firefox History/Downloads/Bookmarks/Search
                   (DB dibaca via salinan temp + sidecar WAL/SHM)
+  db.rs juga menyediakan query deleted_files (M10)
 crates/forcli/    binary `forlite` (CLI)
 crates/forserver/ binary `forlite-server` (axum API + SPA tertanam via build.rs)
-crates/formcp/    (rencana M10) binary MCP server lokal untuk AI agent
+crates/formcp/    (rencana M12) binary MCP server lokal untuk AI agent
 web/              React + Vite + TypeScript SPA
 scripts/          generator fixture
 ```
@@ -284,6 +287,28 @@ Tambahan schema (aditif, case lama tetap terbuka; status implementasi):
   source (cascade + FTS + artifact cache, source lain & file asli aman),
   histogram bucket aktivitas (celah kosong dilewati, berhenti di aktivitas
   terakhir), filter overview satu source).
+- **M10** — `Artifacts > Deleted` (baca `node.deleted=1`, filter teks/source,
+  klik preview + context menu, tanpa carving/recovery; API
+  `/api/artifacts/deleted`), `Timeline > List | Cluster` (SVG Event Cluster,
+  agregasi SQL per bucket, hover tooltip, klik bucket drill ke List
+  terfilter rentang, drag brush/reset; API `/api/timeline/cluster`), registry
+  shortcut `web/src/shortcuts.ts` (Ctrl+1..8, Alt+1..x per tab, `/`, `?`,
+  Esc, Ctrl+C scoped, Ctrl+O, Ctrl+B, Ctrl+A) dan tab ke-8 **Help**
+  (`About | Shortcuts | Tools`; versi dari `/api/state`, menggantikan
+  hardcode `v1.0` di brand). Tanpa perubahan schema.
+- **M11** — carving signature native Rust untuk JPEG/PNG/PDF/ZIP lewat
+  `View` (`carve::scan`, `extract_at`, `export_at`), daftar `Carved` di
+  `Artifacts > Deleted` dengan badge `carved`, tombol `Carve` di toolbar
+  (hanya bila ada volume yang bisa discan), preview metadata + gambar/PDF/teks
+  on demand tanpa menulis file temp, export opsional ke folder host lewat
+  dialog konfirmasi; endpoint `/api/artifacts/carved`, `/carved/info`,
+  `/carved/raw`, `/carved/export`. Evidence tetap read-only, tanpa
+  PhotoRec/binary eksternal.
+- **Test M10–M11** — `crates/forcore/tests/m10.rs` (2 test: bucket cluster +
+  filter source/range/merge >72 bucket; query deleted + filter + limit) dan
+  `crates/forcore/tests/m11.rs` (1 test: scan/extract/export JPEG/PNG/PDF/ZIP
+  dari fixture exFAT sintetis, overwrite guard, batas max_files, byte
+  evidence tidak berubah).
 
 ### Kriteria selesai M3 (terpenuhi)
 
@@ -303,7 +328,7 @@ Rencana rinci M3 ada di bagian 6. Selesai kalau:
 - test otomatis untuk LUKS (fixture sintetis LUKS1/LUKS2 tanpa butuh
   cryptsetup), triage, dan report lulus; README/PLAN diperbarui; commit.
 
-## 6. Desain detail (M3–M9)
+## 6. Desain detail (M3–M11)
 
 ### 6.1 LUKS
 
@@ -724,6 +749,71 @@ tanpa JVM/Solr/NSRL, evidence tetap read-only.
     kanan; di layar sempit izinkan wrap/scroll horizontal tanpa mengecilkan
     teks di bawah 12px. Tidak perlu menu/tab `Other`, `About`, atau `Credits`.
 
+### 6.10 Desain M10 — Deleted artifacts, Timeline Cluster, shortcut, Help (selesai)
+
+- **`Artifacts > Deleted`**: query `node.deleted=1` (kind file) lewat
+  `db::deleted_files(source_id, q, limit)` — urut mtime terbaru, filter LIKE
+  pada path/nama, clamp limit 1..5000. API `GET /api/artifacts/deleted`
+  (`?q=&source_id=&limit=`) mengembalikan `{total, files}` dengan node + volume/
+  source/fs/label. UI: sub-tab ketiga di Artifacts (`Email | Web | Deleted`),
+  input filter teks, select source, tabel full-width, klik baris membuka
+  preview node biasa, context menu (Copy, Select all, See in Main).
+- **`Timeline > List | Cluster`**: modul `cluster.rs` mengelompokkan node
+  bertanggal ke bucket waktu (default otomatis hour/day/week; bucket aktif
+  saja, maksimal 72 bucket dengan merge bertetangga) + validasi source.
+  `GET /api/timeline/cluster` (`?source_id=&from=&to=&bucket_secs=`) -> `{from,
+  to, min, max, bucket_secs, dated_files, buckets:[{start,end,allocated,deleted,
+  total}]}`. UI Cluster memakai SVG inline: bar stacked allocated/deleted,
+  hover tooltip, klik bucket drill ke List dengan rentang `from..to`
+  (`deleted=true`, chip rentang + Clear), drag brush untuk memilih rentang +
+  tombol Drill selection/Reset. List tidak berubah.
+- **Shortcut registry**: `web/src/shortcuts.ts` berisi daftar `SHORTCUTS`
+  (grup Navigation/Search/Panel/Dialog-Overlay), `SHORTCUT_GROUPS`, dan
+  catatan platform. Handler global di `App.tsx`: Ctrl+1..8 top tab
+  (`Main..Help`), Alt+1..x sub-tab aktif (Timeline 1/2, Artifacts 1/2/3,
+  Annotations 1/2, Help 1/2/3), `/` fokus search, `?` buka Help > Shortcuts,
+  Esc menutup overlay/menu/dialog teratas (handler lokal tetap diprioritaskan),
+  Ctrl+C scoped copy (fallback web: selection/clipboard), Ctrl+O add source
+  (buka sidebar + dialog Browse), Ctrl+B toggle sidebar, Ctrl+A select all
+  scoped. Shortcut tidak aktif saat fokus di input/textarea/select/contenteditable.
+- **Help tab** (nav ke-8): sub-tab `About | Shortcuts | Tools`. About
+  menjelaskan forlite (ringan, lokal/offline, evidence read-only, reader
+  native, FTS5, timeline, artifacts, triage, report, tanpa telemetry/cloud)
+  dan menampilkan versi dari `/api/state` (`CARGO_PKG_VERSION`), juga dipakai
+  di brand topbar menggantikan `v1.0`. Shortcuts merender tabel dari registry
+  (keycap + konteks + catatan platform). Tools adalah katalog faktual fitur
+  per tab/sub-tab. Tanpa aset/link jaringan.
+- Tanpa perubahan schema DB.
+
+### 6.11 Desain M11 — Forensic carving native (selesai)
+
+- **Scan**: `carve::scan(view, opts)` memindai `View` per chunk dengan
+  overlap, mendeteksi signature + akhir JPEG (`FFD9`), PNG (`IEND` chunk),
+  PDF (`%%EOF`), ZIP (`PK\x05\x06` EOCD) dan menghasilkan `CarvedHit {kind,
+  offset, size}`; dihentikan bila `max_files`/total byte/file size tercapai
+  (`truncated`). `extract_at` membaca byte hanya di rentang offset+size;
+  `export_at` menulis `carved_<hex>.<ext>` ke folder tujuan dengan guard
+  overwrite. Tidak ada penulisan ke evidence dan tanpa file temp carving.
+- **API**: `POST /api/artifacts/carved` memindai semua volume siap yang tidak
+  terkunci (skip LUKS locked/unknown dengan catatan), mengembalikan
+  `{volumes_scanned, volumes_skipped, scanned_bytes, total_bytes, truncated,
+  elapsed_ms, files:[{volume_id, source_id, kind, ext, offset, size,
+  preview_url}], notes}`. `GET /api/artifacts/carved/info` mengembalikan
+  metadata + mode preview (image/pdf/text/binary, data 256 KB) tanpa menulis
+  file; `GET /api/artifacts/carved/raw` menyajikan byte dengan MIME;
+  `POST /api/artifacts/carved/export` menulis ke `dest_dir` host.
+- **UI**: `Artifacts > Deleted` menampilkan seksi sekunder **Carved** (header
+  jumlah + statistik scan, badge `carved`, tabel kind/offset/size/volume),
+  tombol `Carve` hanya muncul saat tab Deleted aktif dan case punya volume
+  yang bisa discan; state loading/empty/error/notes. Klik baris membuka
+  `CarvedPreview` di panel kanan: metadata tipe/MIME/size/offset/volume/source,
+  tombol Export…, preview Image/PDF/teks/hex on demand. Export meminta folder
+  tujuan via dialog Browse + konfirmasi overwrite.
+- **Test**: `crates/forcore/tests/m11.rs` membangun fixture exFAT sintetis
+  berisi JPEG/PNG/PDF/ZIP, memverifikasi scan/extract/export/overwrite/
+  error/truncation dan membandingkan byte evidence sebelum-sesudah (tidak
+  berubah).
+
 ## 7. Roadmap setelah M3
 
 ### M4 — kedalaman forensik & format (status: selesai sebagian, 2026-12-19)
@@ -890,7 +980,93 @@ dibutuhkan, boleh tetap ada di daftar.
 - Call logs/contacts/SMS mobile, NSRL/hashset hits, SQLite viewer generik,
   EXIF metadata aggregate.
 
-### M10 — MCP server / AI agent bridge (setelah M9, sebelum Mx)
+### M10 — Deleted artifacts, Timeline Cluster, shortcut, Help (selesai, setelah M9 sebelum M11)
+
+Rincian desain di 6.10. Scope inti:
+
+- [x] `Artifacts > Deleted`: sub-tab baru (Email | Web | Deleted) yang membaca
+      langsung `node.deleted=1` dari DB index, daftar file terhapus dengan
+      filter teks/source, klik preview + context menu, API
+      `/api/artifacts/deleted`; tanpa carving/recovery.
+- [x] `Timeline > List | Cluster`: sub-tab Cluster berisi chart Event Cluster
+      SVG (agregasi SQL per bucket waktu), hover tooltip, klik bucket untuk
+      drill ke List terfilter rentang, brush/reset; API
+      `/api/timeline/cluster`; List tetap seperti sekarang.
+- **Navigasi shortcut** (dari registry `shortcuts.ts`):
+  - `Ctrl+1..8`: pindah top-level tab `Main | Overview | Timeline |
+    Artifacts | Annotations | Triage | Report | Help`.
+  - `Alt+1..x`: pindah sub-tab di dalam tab aktif yang punya sub-tab:
+    - Timeline: `1` List, `2` Cluster.
+    - Artifacts: `1` Email, `2` Web. (Deleted opsional lewat fitur M14).
+    - Annotations: `1` Tags, `2` Notes.
+    - Help: `1` About, `2` Shortcuts, `3` Tools.
+  - `/`: fokus ke kotak search (di luar field).
+  - `?`: buka Help > Shortcuts.
+  - `Esc`: tutup overlay/menu/dialog teratas (handler lokal yang ada tetap
+    dipertahankan/diprioritaskan).
+  - `Ctrl+C`: **scoped drag handling** — menyalin seleksi yang hanya
+    berlaku di section tempat klik kanan (tidak lintas section). Di versi
+    web diberi tanda tapi akan divalidasi saat build Tauri; di desktop
+    (Tauri) fitur ini langsung bekerja dengan permission lengkap.
+  - `Ctrl+O`: add source / index (otomatis membuka sidebar bila tersembunyi
+    lalu membuka dialog Browse folder/file, sama dengan alur Add source yang ada).
+  - `Ctrl+B`: toggle sidebar (sudah ada, dipindah ke registry).
+  - `Ctrl+A`: select all scoped section (sudah ada, dipindah ke registry;
+    perilaku scoped tidak berubah).
+- **Help tab** (nav ke-8) dengan sub-tab `About | Shortcuts | Tools`:
+  - **About**: penjelasan forlite (tool forensic yang ringan,
+    lokal/offline, evidence read-only, native reader image/FS, indexing +
+    FTS5, timeline, artifacts, triage, report; tanpa telemetry/cloud),
+    **cek versi terbaru dari GitHub** (mengambil dari `/api/state`
+    field `version` atau `CARGO_PKG_VERSION`), menggantikan hardcode `v1.0`
+    di brand topbar. Tanpa link/aset jaringan.
+  - **Shortcuts**: tabel dari registry `shortcuts.ts`, dikelompokkan
+    (Navigasi, Pencarian, Panel, Dialog/Overlay), keycap styling, keterangan
+    konteks (tidak aktif saat mengetik di input), dan catatan platform.
+    Ikut otomatis berubah bila registry berubah.
+  - **Tools**: katalog fungsi per tab/sub-tab/tool, dikelompokkan:
+    - Main (sidebar SOURCES, tree, search File/Content/All, Raw scan,
+      preview Text/Hex/Metadata/Strings/Image/Archive/Document/Email,
+      inspector metadata/waktu/hash, tag/note, context menu, export/download).
+    - Overview (KPI, activity timeline, file types, per volume, triage pill,
+      filter source via gear).
+    - Timeline (`List`, `Cluster`).
+    - Artifacts (`Email`, `Web` > History/Downloads/Bookmarks/Search,
+      `Deleted` bila ada).
+    - Annotations (`Tags`, `Notes`, case note).
+    - Triage (flags, suspicious names, extension mismatch, encrypted,
+      interesting files, deleted, modal Rules, scan).
+    - Report (report interaktif + export Markdown/HTML/JSON).
+    - Help (`About`, `Shortcuts`, `Tools`).
+  - Semua teks Help dalam bahasa Inggris, faktual, dan hanya menyebut fitur
+    yang benar-benar ada.
+- Polish akhir, benchmark ulang, dokumentasi.
+- [x] Test `crates/forcore/tests/m10.rs`, verifikasi UI, update README/PLAN,
+      commit `M10: ...`.
+
+### M11 — Forensic carving (selesai, setelah M10, sebelum MX)
+
+**Hanya native Rust signature scan** — scan View untuk JPEG/PNG/PDF/ZIP, tampilkan daftar di Artifacts > Deleted > Carved, preview metadata/preview kecil. **TIDAK menggunakan PhotoRec** dan tidak memerlukan binary eksternal. Prinsip: lightweight, read-only evidence, bisa dijalankan di web maupun desktop.
+
+- [x] `Carving signatures` (JPEG, PNG, PDF, ZIP) di View: mendeteksi tanda
+      akhir (SOF/EOF, %%EOF, PK\x05\x06) dan mengekstrak offset+size; menampilkan
+      sebagai daftar item (mirip `carve.rs` CLI tapi hanya preview di UI, export
+      ke direktori host opsional via dialog konfirmasi).
+- [x] `Artifacts > Deleted` -> sub-item `Carved`: menampilkan file hasil carving
+      sebagai baris terpisah di bawah/sekunder daftar deleted, dengan badge
+      `carved`; klik preview menampilkan metadata (tipe, offset, size) dan
+      preview gambar/teks jika bisa dibaca tanpa full recovery.
+- [x] `Timeline` tetap tanpa perubahan schema baru (M10 sudah siap).
+- [x] API `/api/artifacts/carved` (opsional, bila dibutuhkan di MX) atau
+      langsung gunakan `forcore::carve::carve` di server-side dengan out_dir
+      temp; response berisi `files: [{kind, ext, offset, size, preview_url}]`.
+- [x] UI: tombol `Carve` di toolbar Artifacts (hanya muncul bila case punya
+      volume yang bisa discan); loading state, empty state, error state.
+- [x] Test `crates/forcore/tests/m11.rs`: fixture volume dengan file JPEG/PNG/
+      PDF/ZIP di ekstrak; preview di UI; export ke temp folder; cleanup; verifikasi
+      tidak menyentuh evidence asli. Tanpa PhotoRec.
+
+### M12 — MCP server / AI agent bridge
 
 Opsional; tidak memblokir M5–Mx. Tujuan: Forlite bisa dipakai AI agent lewat
 Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
@@ -901,22 +1077,46 @@ Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
 - Tools read-only awal: daftar/buka case yang sudah ada (opt-in), state/
   sources, tree, search nama/isi, timeline, overview, triage, report JSON,
   baca node (text/hex/strings/metadata), tags/notes, daftar artifacts
-  (email/web) bila M9 ada.
+  (email/web/deleted/carved) bila M9/M10/M11 ada.
 - Tidak ada tool yang menulis evidence atau membocorkan passphrase/kunci;
   operasi tulis (tambah tag/catatan) opsional + opt-in eksplisit; output
   dibatasi ukuran dan rahasia diredaksi; audit log lokal untuk tool call.
 - Resource/prompt MCP untuk ringkasan case + dokumentasi tool; diuji dengan
   MCP client lokal; tetap offline.
 
-### Mx — Desktop & UX polish (M5 lama, milestone paling akhir)
+### M13 — Tauri desktop app (setelah MX, sebelum Mx)
+
+Binary `forlite-desktop` (Tauri wrapper) yang memanggil server lokal,
+menyematkan SPA, dan menawankan fitur forensic lengkap termasuk navigasi
+shortcut yang sudah terintegrasi dari registry.
 
 - Tauri wrapper memanggil/menyematkan server lokal + auto-shutdown.
-- Manajemen case lengkap: re-index, rename/settings case (hapus source sudah
-  ada di sidebar; volume-level belum).
-- Saved filter/search, ekspor hasil, multi-tag (catatan analis dipindah ke M9).
-- Progress bar indexing sudah ada untuk add/create; event progress untuk scan
-  panjang lainnya (triage/export sudah SSE) bila perlu.
-- Polish akhir, benchmark ulang, dokumentasi.
+- Fitur utama: case management, search (File/Content/All), timeline,
+  overview (KPI + activity timeline hero), artifacts (Email | Web | Deleted),
+  triage (flags, suspicious names, extension mismatch, encrypted,
+  interesting files, deleted), report (Markdown/HTML/JSON).
+- **Validasi shortcut dari registry**: kemampuan `Ctrl+1..8`, `Alt+1..x`,
+  `Ctrl+C` scoped, `/`, `?`, `Esc` diuji secara manual di lingkungan
+  desktop (Tauri) dan web; hasil diverifikasi cocok dengan daftar registry.
+- **Perbaikan drag/copy di section**: di lingkungan desktop (Tauri),
+  `Ctrl+C` hanya menyalin seleksi yang terfilter per-section (scoped).
+  Versi web: catatan bahwa drag seleksi bisa keluar batas section (melewati
+  batas scoped section), akan divalidasi lebih lanjut pada build mendatang;
+  catatan ini hanya buat dokumentasi antar tim, bukan rilis pengguna.
+- **About versi terbaru**: menyediakan mekanisme cek versi dari GitHub/
+  server (`/api/state`), agar pengguna selalu tahu mereka menggunakan versi
+  forlite terbaru. Jika versi baru tersedia, ditampilkan peringatan di
+  splash screen atau sidebar footer.
+- **Catatan migrasi dari versi web ke desktop**: panduan singkat untuk
+  pengguna versi web yang ingin pindah ke desktop app, termasuk perbedaan
+  perilaku shortcut (`Ctrl+C` scoped di desktop vs web) dan fitur tambahan
+  yang ada di desktop (case management penuh, export massal, dll.).
+- Benchmark ulang, dokumentasi rilis, update README + PLAN.
+- Verifikasi manual dengan image buatan `cryptsetup` (LUKS1 PBKDF2, LUKS2
+  PBKDF2, LUKS2 Argon2id) dan UI lewat headless Chrome/CDP di `/tmp/fortest`
+  (tidak masuk repo).
+- Semua test `cargo test --workspace --release`, build web (`cd web &&
+  npm run build`) sebelum build server, uji endpoint/UI, cek `git status`.
 
 ## 8. Testing & fixture
 
@@ -941,6 +1141,13 @@ Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
     OOXML docx/xlsx/pptx + legacy. Case API server/switch kunci LUKS dan
     interaksi UI (context menu/scoped select) belum punya test otomatis; UI
     juga belum diuji lewat headless Chrome pada perubahan ini.
+  - `crates/forcore/tests/m10.rs` — 2 test: `cluster::build` (bucket
+    hour/day/week, filter source/rentang, validasi source, merge >72 bucket)
+    dan `Db::deleted_files` (hanya file deleted, filter teks/source, limit).
+  - `crates/forcore/tests/m11.rs` — 1 test: fixture exFAT sintetis berisi
+    JPEG/PNG/PDF/ZIP; `carve::scan`, `extract_at`, `export_at` (tulis file),
+    overwrite guard, error input, truncation `max_files`, dan byte evidence
+    sebelum-sesudah sama.
   - `crates/forcore/tests/m9.rs` — 11 test untuk M8/M9 + polish pasca-M9:
     agregasi overview + triage counts, forensics mismatch/encryption/rules,
     note CRUD/search/cascade, artifact cache (hit path + clear), parser
@@ -955,6 +1162,10 @@ Model Context Protocol tanpa melonggarkan aturan keamanan/evidence read-only.
     M8/M9 + redesign overview/progress/modal diverifikasi lewat
     `npm run build` (tsc) + smoke test endpoint server; belum ada test
     browser headless di repo.
+  - UI M10/M11 (Help About/Shortcuts/Tools, Timeline Cluster, Artifacts
+    Deleted + Carved + preview gambar, shortcut Ctrl+3/Alt+2/Alt+3/`?`/`/`)
+    diverifikasi lewat `npm run build` + endpoint smoke test + headless
+    Chrome/CDP di /tmp (tidak masuk repo); screenshot diperiksa visual.
 - Verifikasi manual dengan image buatan `cryptsetup` (LUKS1 PBKDF2, LUKS2
   PBKDF2, LUKS2 Argon2id, payload ext4 dienkripsi Python `cryptography` XTS)
   dan UI lewat headless Chrome/CDP di `/tmp/fortest` (tidak masuk repo).

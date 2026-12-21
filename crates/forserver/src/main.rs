@@ -22,7 +22,9 @@ use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
 use forcore::archive;
+use forcore::carve;
 use forcore::cases;
+use forcore::cluster;
 use forcore::db::{Db, NodeRec};
 use forcore::document;
 use forcore::email;
@@ -191,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/search", get(api_search))
         .route("/api/search-content", get(api_search_content))
         .route("/api/timeline", get(api_timeline))
+        .route("/api/timeline/cluster", get(api_timeline_cluster))
         .route("/api/tags", get(api_tags).post(api_add_tag))
         .route("/api/tags/{id}", axum::routing::delete(api_del_tag))
         .route("/api/grep", post(api_grep))
@@ -205,6 +208,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/artifacts/email", get(api_email_list))
         .route("/api/artifacts/email/messages", get(api_email_messages))
         .route("/api/artifacts/web", get(api_web_artifacts))
+        .route("/api/artifacts/deleted", get(api_deleted_files))
+        .route("/api/artifacts/carved", post(api_carved_scan))
+        .route("/api/artifacts/carved/info", get(api_carved_info))
+        .route("/api/artifacts/carved/raw", get(api_carved_raw))
+        .route("/api/artifacts/carved/export", post(api_carved_export))
         .route("/api/events", get(api_events))
         .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
         .fallback(serve_asset)
@@ -281,6 +289,7 @@ async fn api_cases(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
             "cases": list.iter().map(case_info_json).collect::<Vec<_>>(),
             "active": active_id,
             "active_title": active_title,
+            "version": env!("CARGO_PKG_VERSION"),
         }))
     })
     .await
@@ -513,6 +522,7 @@ async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
             "case_id": case.id,
             "case_title": case.title,
             "case_path": case.path.to_string_lossy(),
+            "version": env!("CARGO_PKG_VERSION"),
             "sources": sources,
         }))
     })
@@ -1624,6 +1634,26 @@ async fn api_timeline(
     Ok(Json(v))
 }
 
+#[derive(Deserialize)]
+struct ClusterQuery {
+    source_id: Option<i64>,
+    from: Option<i64>,
+    to: Option<i64>,
+    bucket: Option<i64>,
+}
+
+async fn api_timeline_cluster(
+    State(st): State<App>,
+    Query(q): Query<ClusterQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let rep = cluster::build(&case.db, q.source_id, q.from, q.to, q.bucket)?;
+        Ok(serde_json::to_value(rep)?)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
 fn tag_json(t: &forcore::db::TagView) -> Value {
     json!({
         "id": t.id,
@@ -2161,6 +2191,330 @@ async fn api_web_artifacts(State(st): State<App>) -> Result<Json<Value>, ApiErr>
         let val = serde_json::to_value(&scan)?;
         case.db.artifact_put("web", &sig, &serde_json::to_string(&val)?)?;
         Ok(val)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+// ---------------- M10 Deleted artifacts ----------------
+
+#[derive(Deserialize)]
+struct DeletedQuery {
+    source_id: Option<i64>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_deleted_files(
+    State(st): State<App>,
+    Query(q): Query<DeletedQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (total, rows) = case
+            .db
+            .deleted_files(q.source_id, q.q.as_deref(), q.limit.unwrap_or(1000))?;
+        let files: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "node_id": r.node.id,
+                    "inode": r.node.inode,
+                    "name": r.node.name,
+                    "path": r.node.path,
+                    "kind": r.node.kind,
+                    "size": r.node.size,
+                    "mode": r.node.mode,
+                    "uid": r.node.uid,
+                    "gid": r.node.gid,
+                    "atime": r.node.atime,
+                    "mtime": r.node.mtime,
+                    "ctime": r.node.ctime,
+                    "crtime": r.node.crtime,
+                    "deleted": r.node.deleted,
+                    "volume_id": r.volume_id,
+                    "source_id": r.source_id,
+                    "fs_type": r.fs_type,
+                    "volume_label": r.volume_label,
+                })
+            })
+            .collect();
+        Ok(json!({ "total": total, "files": files }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+// ---------------- M11 Native carving ----------------
+
+fn carved_mime(kind: &str, head: &[u8]) -> (String, String, String) {
+    let name = format!("carved.{}", kind.trim_start_matches('.'));
+    let ti = inspect::detect_type(&name, head);
+    (ti.mime, ti.file_type, ti.category)
+}
+
+fn load_volume(
+    case: &ActiveCase,
+    volume_id: i64,
+) -> anyhow::Result<(forcore::db::VolumeRec, forcore::db::SourceRec)> {
+    let vol = case
+        .db
+        .volume_by_id(volume_id)?
+        .ok_or_else(|| anyhow::anyhow!("volume not found"))?;
+    let src = case
+        .db
+        .source_by_id(vol.source_id)?
+        .ok_or_else(|| anyhow::anyhow!("source not found"))?;
+    Ok((vol, src))
+}
+
+fn read_view_prefix(view: &forcore::view::View, offset: u64, len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    let mut got = 0usize;
+    while got < len {
+        match view.read_at(offset + got as u64, &mut buf[got..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    buf.truncate(got);
+    buf
+}
+
+#[derive(Deserialize)]
+struct CarvedScanReq {
+    volume_id: Option<i64>,
+    source_id: Option<i64>,
+    max_files: Option<usize>,
+    max_file_size: Option<usize>,
+}
+
+async fn api_carved_scan(
+    State(st): State<App>,
+    Json(req): Json<CarvedScanReq>,
+) -> Result<Json<Value>, ApiErr> {
+    let token = st.token.clone();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let started = std::time::Instant::now();
+        let max_files = req.max_files.unwrap_or(500).clamp(1, 5000);
+        let mut opts = carve::CarveOpts::default();
+        if let Some(m) = req.max_file_size {
+            opts.max_file_size = m.clamp(4096, 64 * 1024 * 1024);
+        }
+        let mut files: Vec<Value> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let mut volumes_scanned = 0u64;
+        let mut volumes_skipped = 0u64;
+        let mut scanned_bytes = 0u64;
+        let mut total_bytes = 0u64;
+        let mut truncated = false;
+        'sources: for s in case.db.sources()? {
+            if let Some(sid) = req.source_id {
+                if s.id != sid {
+                    continue;
+                }
+            }
+            if s.state != "ready" {
+                continue;
+            }
+            for vol in case.db.volumes(s.id)? {
+                if let Some(vid) = req.volume_id {
+                    if vol.id != vid {
+                        continue;
+                    }
+                }
+                if vol.luks_meta().is_some() && !case.keys.contains_key(&vol.id) {
+                    volumes_skipped += 1;
+                    notes.push(format!("skipped locked LUKS volume #{}", vol.id));
+                    continue;
+                }
+                if vol.fs_type == "luks" || vol.fs_type == "unknown" {
+                    volumes_skipped += 1;
+                    continue;
+                }
+                if files.len() >= max_files {
+                    truncated = true;
+                    break 'sources;
+                }
+                let img = match forcore::image::Image::open(&s.path) {
+                    Ok(i) => i,
+                    Err(e) => {
+                        notes.push(format!("cannot open source #{}: {e:#}", s.id));
+                        continue;
+                    }
+                };
+                let view = match ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        volumes_skipped += 1;
+                        notes.push(format!("skipped volume #{}: {e:#}", vol.id));
+                        continue;
+                    }
+                };
+                volumes_scanned += 1;
+                opts.max_files = max_files - files.len();
+                let idx = carve::scan(&view, &opts)?;
+                scanned_bytes += idx.scanned_bytes;
+                total_bytes += idx.total_bytes;
+                truncated = truncated || idx.truncated;
+                for h in idx.files {
+                    let preview_url = format!(
+                        "/api/artifacts/carved/raw?volume_id={}&offset={}&size={}&kind={}&token={}",
+                        vol.id, h.offset, h.size, h.ext, token
+                    );
+                    files.push(json!({
+                        "volume_id": vol.id,
+                        "source_id": s.id,
+                        "kind": h.kind,
+                        "ext": h.ext,
+                        "offset": h.offset,
+                        "size": h.size,
+                        "preview_url": preview_url,
+                    }));
+                }
+                if truncated && files.len() >= max_files {
+                    break 'sources;
+                }
+            }
+        }
+        Ok(json!({
+            "volumes_scanned": volumes_scanned,
+            "volumes_skipped": volumes_skipped,
+            "scanned_bytes": scanned_bytes,
+            "total_bytes": total_bytes,
+            "truncated": truncated,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "files": files,
+            "notes": notes,
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct CarvedQuery {
+    volume_id: i64,
+    offset: u64,
+    size: Option<u64>,
+    kind: String,
+}
+
+async fn api_carved_info(
+    State(st): State<App>,
+    Query(q): Query<CarvedQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let token = st.token.clone();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (vol, src) = load_volume(case, q.volume_id)?;
+        let img = forcore::image::Image::open(&src.path)
+            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
+        let view = ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id))?;
+        let want_size = q.size.unwrap_or(0);
+        let preview_len = want_size.min(256 * 1024) as usize;
+        if preview_len == 0 {
+            anyhow::bail!("size is required");
+        }
+        let preview = read_view_prefix(&view, q.offset, preview_len);
+        let (mime, file_type, category) = carved_mime(&q.kind, &preview);
+        let is_text = looks_text(&preview);
+        let mode = if is_text {
+            "text"
+        } else if category == "image" {
+            "image"
+        } else if mime == "application/pdf" {
+            "pdf"
+        } else {
+            "binary"
+        };
+        let ext = q.kind.trim_start_matches('.').to_ascii_lowercase();
+        let preview_url = format!(
+            "/api/artifacts/carved/raw?volume_id={}&offset={}&size={}&kind={}&token={}",
+            vol.id, q.offset, want_size, ext, token
+        );
+        Ok(json!({
+            "volume_id": vol.id,
+            "source_id": src.id,
+            "kind": ext,
+            "ext": ext,
+            "offset": q.offset,
+            "size": want_size,
+            "mime": mime,
+            "file_type": file_type,
+            "category": category,
+            "mode": mode,
+            "truncated": want_size as usize > preview.len(),
+            "text": if mode == "text" { Some(String::from_utf8_lossy(&preview).to_string()) } else { None },
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(&preview),
+            "preview_url": preview_url,
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_carved_raw(
+    State(st): State<App>,
+    Query(q): Query<CarvedQuery>,
+) -> Result<Response, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<(Vec<u8>, String, String)> {
+        let (vol, src) = load_volume(case, q.volume_id)?;
+        let img = forcore::image::Image::open(&src.path)
+            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
+        let view = ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id))?;
+        let size = q.size.unwrap_or(64 * 1024 * 1024).clamp(4, 64 * 1024 * 1024) as usize;
+        let data = carve::extract_at(&view, q.offset, &q.kind, size)?;
+        let (mime, _, _) = carved_mime(&q.kind, &data[..data.len().min(64 * 1024)]);
+        let ext = q.kind.trim_start_matches('.').to_ascii_lowercase();
+        Ok((data, mime, format!("carved.{ext}")))
+    })
+    .await?;
+    let (bytes, mime, name) = v;
+    let mut b = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_DISPOSITION, content_disposition(&name, false));
+    let _ = &mut b;
+    match b.body(axum::body::Body::from(bytes)) {
+        Ok(r) => Ok(r),
+        Err(_) => Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CarvedExportReq {
+    volume_id: i64,
+    offset: u64,
+    kind: String,
+    dest_dir: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+async fn api_carved_export(
+    State(st): State<App>,
+    Json(req): Json<CarvedExportReq>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (vol, src) = load_volume(case, req.volume_id)?;
+        let img = forcore::image::Image::open(&src.path)
+            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
+        let view = ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id))?;
+        let target = carve::export_at(
+            &view,
+            req.offset,
+            &req.kind,
+            Path::new(&req.dest_dir),
+            req.overwrite,
+        )?;
+        let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        Ok(json!({
+            "path": target.to_string_lossy(),
+            "bytes": bytes,
+            "offset": req.offset,
+            "kind": req.kind,
+        }))
     })
     .await?;
     Ok(Json(v))
