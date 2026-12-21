@@ -46,13 +46,13 @@ impl Vdi {
 
         let sig = u32::from_le_bytes(hdr[0x40..0x44].try_into().unwrap());
         if sig != SIGNATURE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bukan VDI: signature salah"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData,                 "not a VDI: bad signature"));
         }
         let version = u32::from_le_bytes(hdr[0x44..0x48].try_into().unwrap());
         if version != 0x0001_0001 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("VDI versi 0x{version:08x} tidak didukung"),
+                format!("VDI version 0x{version:08x} is not supported"),
             ));
         }
         let image_type = u32::from_le_bytes(hdr[0x4C..0x50].try_into().unwrap());
@@ -60,7 +60,7 @@ impl Vdi {
         let offset_data = u32::from_le_bytes(hdr[0x158..0x15C].try_into().unwrap()) as u64;
         let sector_size = u32::from_le_bytes(hdr[0x168..0x16C].try_into().unwrap());
         if sector_size != 512 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "VDI sector_size bukan 512"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "VDI sector_size is not 512"));
         }
         let disk_size = u64::from_le_bytes(hdr[0x170..0x178].try_into().unwrap());
         let block_size = u32::from_le_bytes(hdr[0x178..0x17C].try_into().unwrap()) as u64;
@@ -68,12 +68,12 @@ impl Vdi {
         let blocks_allocated = u32::from_le_bytes(hdr[0x184..0x188].try_into().unwrap());
 
         if block_size == 0 || block_size % 512 != 0 || block_size > (1 << 30) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "VDI block_size tidak valid"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "VDI block_size is invalid"));
         }
         if blocks_in_image as u64 * block_size < disk_size {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "VDI: block map lebih kecil dari ukuran disk",
+                "VDI: block map is smaller than the disk size",
             ));
         }
         // 40 GB -> ~40k entri. Batasi 16 juta entri (64 MB) untuk file korup.

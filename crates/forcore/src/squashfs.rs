@@ -135,7 +135,7 @@ impl<'a, 'b> MetaCursor<'a, 'b> {
         self.block_off = self.next_off;
         let (data, next_abs) = self.fs.read_meta_at(abs)?;
         if next_abs < self.table_start {
-            bail!("squashfs: posisi blok metadata tidak valid");
+            bail!("squashfs: invalid metadata block position");
         }
         self.next_off = next_abs - self.table_start;
         self.buf = data;
@@ -149,7 +149,7 @@ impl<'a, 'b> MetaCursor<'a, 'b> {
             self.load()?;
             guard += 1;
             if guard > 4 {
-                bail!("squashfs: blok metadata kosong berulang");
+                bail!("squashfs: repeated empty metadata block");
             }
         }
         Ok(())
@@ -180,28 +180,28 @@ impl<'a, 'b> MetaCursor<'a, 'b> {
 impl<'a> SquashFs<'a> {
     pub fn open(view: View<'a>) -> Result<Self> {
         if view.size < 96 {
-            bail!("squashfs: volume terlalu kecil");
+            bail!("squashfs: volume is too small");
         }
         let mut sb = [0u8; 96];
         view.read_exact(0, &mut sb)
-            .context("squashfs: gagal membaca superblock")?;
+            .context("squashfs: failed to read superblock")?;
         if le32(&sb, 0) != MAGIC {
-            bail!("squashfs: magic bukan hsqs");
+            bail!("squashfs: magic is not hsqs");
         }
         let major = le16(&sb, 28);
         let minor = le16(&sb, 30);
         if major != 4 {
-            bail!("squashfs: versi {major}.{minor} belum didukung (hanya 4.0)");
+            bail!("squashfs: version {major}.{minor} is not supported yet (only 4.0)");
         }
         let inode_count = le32(&sb, 4);
         let block_size = le32(&sb, 12);
         if block_size < 4096 || block_size > (1 << 20) || !block_size.is_power_of_two() {
-            bail!("squashfs: block_size {block_size} tidak valid");
+            bail!("squashfs: invalid block_size {block_size}");
         }
         let fragment_count = le32(&sb, 16);
         let comp = le16(&sb, 20);
         if !matches!(comp, 1 | 4 | 5 | 6) {
-            bail!("squashfs: kompresi id {comp} belum didukung");
+            bail!("squashfs: compression id {comp} is not supported yet");
         }
         let root_ref = le64(&sb, 32);
         let inode_table_start = le64(&sb, 64);
@@ -238,7 +238,7 @@ impl<'a> SquashFs<'a> {
                 }
                 Ok(d)
             }
-            c => bail!("squashfs: kompresi {c} belum didukung"),
+            c => bail!("squashfs: compression {c} is not supported yet"),
         }
     }
 
@@ -246,30 +246,30 @@ impl<'a> SquashFs<'a> {
     /// Mengembalikan isi terdekompresi dan offset absolut blok berikutnya.
     fn read_meta_at(&self, abs: u64) -> Result<(Vec<u8>, u64)> {
         if abs + 2 > self.view.size {
-            bail!("squashfs: blok metadata di luar image (offset {abs})");
+            bail!("squashfs: metadata block is outside the image (offset {abs})");
         }
         let mut hdr = [0u8; 2];
         self.view
             .read_exact(abs, &mut hdr)
-            .with_context(|| format!("squashfs: gagal membaca header metadata di {abs}"))?;
+            .with_context(|| format!("squashfs: failed to read metadata header at {abs}"))?;
         let h = le16(&hdr, 0);
         let stored = (h & 0x7FFF) as usize;
         let uncompressed = h & 0x8000 != 0;
         if stored == 0 || stored > META_SIZE + 64 {
-            bail!("squashfs: ukuran blok metadata {stored} tidak valid di {abs}");
+            bail!("squashfs: invalid metadata block size {stored} at {abs}");
         }
         if abs + 2 + stored as u64 > self.view.size {
-            bail!("squashfs: blok metadata terpotong di {abs}");
+            bail!("squashfs: truncated metadata block at {abs}");
         }
         let mut raw = vec![0u8; stored];
         self.view
             .read_exact(abs + 2, &mut raw)
-            .with_context(|| format!("squashfs: gagal membaca blok metadata di {abs}"))?;
+            .with_context(|| format!("squashfs: failed to read metadata block at {abs}"))?;
         let data = if uncompressed {
             raw
         } else {
             self.decompress(&raw, META_SIZE)
-                .with_context(|| format!("squashfs: dekompresi metadata gagal di {abs}"))?
+                .with_context(|| format!("squashfs: metadata decompression failed at {abs}"))?
         };
         if data.len() > META_SIZE {
             bail!("squashfs: blok metadata > 8192 byte");
@@ -375,7 +375,7 @@ impl<'a> SquashFs<'a> {
                 inode.nlink = cur.u32()?;
                 let sz = cur.u32()? as usize;
                 if sz > 64 * 1024 {
-                    bail!("squashfs: symlink terlalu panjang ({sz})");
+                    bail!("squashfs: symlink is too long ({sz})");
                 }
                 inode.target = cur.read_bytes(sz)?;
                 inode.size = sz as u64;
@@ -396,7 +396,7 @@ impl<'a> SquashFs<'a> {
                     let _xattr = cur.u32()?;
                 }
             }
-            other => bail!("squashfs: tipe inode {other} tidak dikenal (ino {ino})"),
+            other => bail!("squashfs: unknown inode type {other} (ino {ino})"),
         }
         Ok(inode)
     }
@@ -412,7 +412,7 @@ impl<'a> SquashFs<'a> {
             inode.size / bs
         } as usize;
         if nblocks > (1 << 28) {
-            bail!("squashfs: file terlalu besar ({} blok)", nblocks);
+            bail!("squashfs: file is too large ({} blocks)", nblocks);
         }
         inode.block_sizes.reserve(nblocks);
         let raw = cur.read_bytes(nblocks * 4)?;
@@ -450,7 +450,7 @@ impl<'a> SquashFs<'a> {
             let start_block = le32(&h, 4) as u64;
             let inode_number = le32(&h, 8) as i64;
             if count > 1 << 20 {
-                bail!("squashfs: jumlah entri direktori tidak valid ({count})");
+                bail!("squashfs: invalid directory entry count ({count})");
             }
             for _ in 0..count {
                 if consumed + 8 > data_len {
@@ -484,7 +484,7 @@ impl<'a> SquashFs<'a> {
 
     fn read_fragment(&self, frag_idx: u32, block_offset: u32, want: usize) -> Result<Vec<u8>> {
         if frag_idx >= self.fragment_count {
-            bail!("squashfs: indeks fragmen {frag_idx} di luar batas");
+            bail!("squashfs: fragment index {frag_idx} is out of range");
         }
         let ptr_count = self.fragment_count.div_ceil(META_SIZE as u32 / 16);
         let _ = ptr_count;
@@ -494,12 +494,12 @@ impl<'a> SquashFs<'a> {
         let ptr_off = self.frag_table_start + blk_idx as u64 * 8;
         self.view
             .read_exact(ptr_off, &mut p)
-            .context("squashfs: gagal membaca pointer tabel fragmen")?;
+            .context("squashfs: failed to read fragment table pointer")?;
         let meta_ptr = le64(&p, 0);
         let (data, _) = self.read_meta_at(meta_ptr)?;
         let idx = frag_idx as usize % per_block;
         if idx * 16 + 16 > data.len() {
-            bail!("squashfs: entri fragmen di luar blok metadata");
+            bail!("squashfs: fragment entry is outside the metadata block");
         }
         let ent = &data[idx * 16..idx * 16 + 16];
         let start_block = le64(ent, 0);
@@ -507,12 +507,12 @@ impl<'a> SquashFs<'a> {
         let uncompressed = size_field & UNCOMPRESSED_DATA != 0;
         let stored = (size_field & 0x00FF_FFFF) as usize;
         if stored == 0 || start_block + stored as u64 > self.view.size {
-            bail!("squashfs: data fragmen tidak valid");
+            bail!("squashfs: invalid fragment data");
         }
         let mut raw = vec![0u8; stored];
         self.view
             .read_exact(start_block, &mut raw)
-            .context("squashfs: gagal membaca blok fragmen")?;
+            .context("squashfs: failed to read fragment block")?;
         let full = if uncompressed {
             raw
         } else {
@@ -555,12 +555,12 @@ impl<'a> SquashFs<'a> {
                         out.resize(out.len() + n, 0);
                     } else {
                         if disk_off + stored as u64 > self.view.size {
-                            bail!("squashfs: blok data file {i} di luar image");
+                            bail!("squashfs: data block of file {i} is outside the image");
                         }
                         let mut raw = vec![0u8; stored];
                         self.view
                             .read_exact(disk_off, &mut raw)
-                            .with_context(|| format!("squashfs: baca blok data file {i} gagal"))?;
+                            .with_context(|| format!("squashfs: failed to read data block of file {i}"))?;
                         let data = if uncompressed {
                             raw
                         } else {
@@ -598,7 +598,7 @@ impl<'a> SquashFs<'a> {
     pub fn walk_each<F: FnMut(Inode, String, String, u8, bool)>(&self, mut f: F) -> Result<()> {
         let root = self
             .read_inode_at(self.root_ref)
-            .context("squashfs: gagal membaca inode root")?;
+            .context("squashfs: failed to read root inode")?;
         f(
             root.clone(),
             String::new(),
@@ -716,7 +716,7 @@ pub fn read_node(view: &View<'_>, ino: i64, max: usize) -> Result<Vec<u8>> {
             return fs.read_inode_head(&inode, max);
         }
     }
-    bail!("squashfs: inode {ino} tidak ditemukan")
+    bail!("squashfs: inode {ino} not found")
 }
 
 /// Baca isi beberapa file squashfs sekaligus: scan tabel inode sekali saja.

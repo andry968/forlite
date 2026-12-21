@@ -50,7 +50,7 @@ impl HashAlg {
             "sha1" => Ok(HashAlg::Sha1),
             "sha256" => Ok(HashAlg::Sha256),
             "sha512" => Ok(HashAlg::Sha512),
-            other => bail!("hash LUKS `{other}` belum didukung"),
+            other => bail!("LUKS hash `{other}` is not supported yet"),
         }
     }
 
@@ -90,7 +90,7 @@ impl HashAlg {
 
     fn pbkdf2(self, pass: &[u8], salt: &[u8], iter: u32, out: &mut [u8]) -> Result<()> {
         if iter == 0 {
-            bail!("iterasi PBKDF2 0 tidak valid");
+            bail!("PBKDF2 iterations of 0 are invalid");
         }
         match self {
             HashAlg::Sha1 => pbkdf2::pbkdf2_hmac::<Sha1>(pass, salt, iter, out),
@@ -128,7 +128,7 @@ impl Kdf {
                 let algorithm = match alg.as_str() {
                     "argon2i" => Algorithm::Argon2i,
                     "argon2id" => Algorithm::Argon2id,
-                    other => bail!("KDF argon2 `{other}` belum didukung"),
+                    other => bail!("argon2 KDF `{other}` is not supported yet"),
                 };
                 let params = Params::new(
                     (*memory_kib).max(8),
@@ -136,10 +136,10 @@ impl Kdf {
                     (*cpus).max(1),
                     Some(out.len()),
                 )
-                .map_err(|e| anyhow::anyhow!("parameter argon2 tidak valid: {e}"))?;
+                .map_err(|e| anyhow::anyhow!("invalid argon2 parameters: {e}"))?;
                 let a2 = Argon2::new(algorithm, Version::V0x13, params);
                 a2.hash_password_into(pass, salt, out)
-                    .map_err(|e| anyhow::anyhow!("argon2 gagal: {e}"))?;
+                    .map_err(|e| anyhow::anyhow!("argon2 failed: {e}"))?;
                 Ok(())
             }
         }
@@ -252,7 +252,7 @@ pub fn af_diffuse(hash_name: &str, buf: &mut [u8]) -> Result<()> {
 
 fn af_merge(hash: HashAlg, data: &[u8], key_size: usize, stripes: u32) -> Result<Vec<u8>> {
     if stripes == 0 || key_size == 0 {
-        bail!("parameter AF splitter tidak valid");
+        bail!("invalid AF splitter parameters");
     }
     let need = key_size.saturating_mul(stripes as usize);
     if data.len() < need {
@@ -277,15 +277,15 @@ fn af_merge(hash: HashAlg, data: &[u8], key_size: usize, stripes: u32) -> Result
 pub fn parse_header(view: &View<'_>) -> Result<LuksHeader> {
     let mut head = [0u8; 4096];
     view.read_exact(0, &mut head)
-        .context("gagal membaca header LUKS")?;
+        .context("failed to read LUKS header")?;
     if &head[..6] != b"LUKS\xba\xbe" {
-        bail!("bukan header LUKS (magic tidak cocok)");
+        bail!("not a LUKS header (magic mismatch)");
     }
     let version = be16(&head[6..8]);
     match version {
         1 => parse_luks1(view, &head),
         2 => parse_luks2(view, &head),
-        other => bail!("LUKS versi {other} belum didukung"),
+        other => bail!("LUKS version {other} is not supported yet"),
     }
 }
 
@@ -297,7 +297,7 @@ fn parse_luks1(view: &View<'_>, head: &[u8; 4096]) -> Result<LuksHeader> {
     let payload_offset = be32(&head[104..108]) as u64 * 512;
     let key_bytes = be32(&head[108..112]) as usize;
     if key_bytes == 0 || key_bytes > 256 {
-        bail!("ukuran master key LUKS1 tidak valid: {key_bytes}");
+        bail!("invalid LUKS1 master key size: {key_bytes}");
     }
     let mut mk_digest = [0u8; 20];
     mk_digest.copy_from_slice(&head[112..132]);
@@ -365,24 +365,24 @@ fn json_u64(v: &serde_json::Value) -> Option<u64> {
 fn b64(s: &str) -> Result<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(s.trim())
-        .map_err(|e| anyhow::anyhow!("base64 LUKS tidak valid: {e}"))
+        .map_err(|e| anyhow::anyhow!("invalid LUKS base64: {e}"))
 }
 
 fn parse_luks2(view: &View<'_>, head: &[u8; 4096]) -> Result<LuksHeader> {
     let hdr_size = be64(&head[8..16]);
     if !(16384..=16 * 1024 * 1024).contains(&hdr_size) {
-        bail!("ukuran header LUKS2 tidak wajar: {hdr_size}");
+        bail!("unreasonable LUKS2 header size: {hdr_size}");
     }
     let mut full = vec![0u8; hdr_size as usize];
     view.read_exact(0, &mut full)
-        .context("gagal membaca header LUKS2")?;
+        .context("failed to read LUKS2 header")?;
     let json_area = &full[4096..];
     let end = json_area
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(json_area.len());
     let json: serde_json::Value = serde_json::from_slice(&json_area[..end])
-        .context("JSON metadata LUKS2 tidak bisa diparse")?;
+        .context("failed to parse LUKS2 JSON metadata")?;
 
     let uuid = cstr(&head[168..208]);
     let label_txt = cstr(&head[24..72]);
@@ -396,14 +396,14 @@ fn parse_luks2(view: &View<'_>, head: &[u8; 4096]) -> Result<LuksHeader> {
     let segments = json
         .get("segments")
         .and_then(|s| s.as_object())
-        .context("LUKS2 tidak punya segments")?;
+        .context("LUKS2 has no segments")?;
     let seg = segments
         .get("0")
         .or_else(|| segments.values().next())
-        .context("LUKS2 segments kosong")?;
+        .context("LUKS2 segments are empty")?;
     let seg_type = seg.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if seg_type != "crypt" {
-        bail!("segment LUKS2 tipe `{seg_type}` belum didukung");
+        bail!("LUKS2 segment type `{seg_type}` is not supported yet");
     }
     let data_offset = seg
         .get("offset")
@@ -438,7 +438,7 @@ fn parse_luks2(view: &View<'_>, head: &[u8; 4096]) -> Result<LuksHeader> {
     let ks = json
         .get("keyslots")
         .and_then(|v| v.as_object())
-        .context("LUKS2 tidak punya keyslots")?;
+        .context("LUKS2 has no keyslots")?;
     let mut ids: Vec<&String> = ks.keys().collect();
     ids.sort_by_key(|s| s.parse::<u64>().unwrap_or(u64::MAX));
     for id in ids {
@@ -578,7 +578,7 @@ fn parse_luks2(view: &View<'_>, head: &[u8; 4096]) -> Result<LuksHeader> {
     }
 
     if !sector_size.is_power_of_two() || !(512..=8192).contains(&sector_size) {
-        bail!("sector_size LUKS2 tidak didukung: {sector_size}");
+        bail!("unsupported LUKS2 sector_size: {sector_size}");
     }
 
     let meta = LuksMeta {
@@ -620,7 +620,7 @@ pub fn unlock(view: &View<'_>, passphrase: &str) -> Result<UnlockedLuks> {
     let mk: Zeroizing<Vec<u8>> = match hdr.meta.version {
         1 => unlock_luks1(view, &hdr, pass)?,
         2 => unlock_luks2(view, &hdr, pass)?,
-        v => bail!("LUKS versi {v} belum didukung"),
+        v => bail!("LUKS version {v} is not supported yet"),
     };
     let enc = format!("{}-{}", hdr.meta.cipher, hdr.meta.mode);
     let ctx = CryptCtx::new(&enc, &mk, hdr.meta.sector_size, hdr.meta.iv_tweak)?;
@@ -678,7 +678,7 @@ fn unlock_luks1(view: &View<'_>, hdr: &LuksHeader, pass: &[u8]) -> Result<Zeroiz
             return Ok(candidate);
         }
     }
-    bail!("passphrase LUKS salah (tidak ada keyslot yang cocok)")
+    bail!("wrong LUKS passphrase (no keyslot matches)")
 }
 
 fn unlock_luks2(view: &View<'_>, hdr: &LuksHeader, pass: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
@@ -723,7 +723,7 @@ fn unlock_luks2(view: &View<'_>, hdr: &LuksHeader, pass: &[u8]) -> Result<Zeroiz
             }
         }
     }
-    bail!("passphrase LUKS2 salah (tidak ada keyslot yang cocok)")
+    bail!("wrong LUKS2 passphrase (no keyslot matches)")
 }
 
 /// Buat View terdekripsi untuk data payload LUKS di atas `container`.
@@ -739,7 +739,7 @@ pub fn data_view<'a>(
         meta.data_length.min(total)
     };
     if len == 0 {
-        bail!("volume LUKS tidak punya ruang data");
+        bail!("LUKS volume has no data area");
     }
     Ok(container.shifted(meta.data_offset, len).with_crypt(ctx))
 }
@@ -761,7 +761,7 @@ impl Aes {
             16 => Aes::A128(Aes128::new(GenericArray::from_slice(key))),
             24 => Aes::A192(Aes192::new(GenericArray::from_slice(key))),
             32 => Aes::A256(Aes256::new(GenericArray::from_slice(key))),
-            n => bail!("panjang kunci AES tidak didukung: {n} byte"),
+            n => bail!("unsupported AES key length: {n} bytes"),
         })
     }
 
@@ -831,28 +831,28 @@ impl CryptCtx {
         let enc = encryption.trim().to_ascii_lowercase();
         let (cipher, rest) = enc
             .split_once('-')
-            .with_context(|| format!("spesifikasi cipher `{encryption}` tidak dikenal"))?;
+            .with_context(|| format!("unknown cipher specification `{encryption}`"))?;
         if cipher != "aes" {
-            bail!("cipher `{cipher}` belum didukung (hanya aes)");
+            bail!("cipher `{cipher}` is not supported yet (only aes)");
         }
         let (mode_base, iv_name) = rest
             .split_once('-')
-            .with_context(|| format!("mode cipher `{rest}` tidak dikenal"))?;
+            .with_context(|| format!("unknown cipher mode `{rest}`"))?;
         let iv = match iv_name {
             "plain" => IvMode::Plain,
             "plain64" => IvMode::Plain64,
             "plain64be" => IvMode::Plain64Be,
             "essiv:sha256" => IvMode::EssivSha256,
-            other => bail!("IV mode `{other}` belum didukung"),
+            other => bail!("IV mode `{other}` is not supported yet"),
         };
         let mode = match mode_base {
             "xts" => {
                 if matches!(iv, IvMode::EssivSha256) {
-                    bail!("XTS dengan ESSIV tidak didukung");
+                    bail!("XTS with ESSIV is not supported");
                 }
                 if key.len() != 32 && key.len() != 64 {
                     bail!(
-                        "AES-XTS butuh kunci 32 atau 64 byte, bukan {} byte",
+                        "AES-XTS needs a 32 or 64 byte key, not {} bytes",
                         key.len()
                     );
                 }
@@ -861,14 +861,14 @@ impl CryptCtx {
             "cbc" => {
                 if !matches!(key.len(), 16 | 24 | 32) {
                     bail!(
-                        "AES-CBC butuh kunci 16/24/32 byte, bukan {} byte",
+                        "AES-CBC needs a 16/24/32 byte key, not {} bytes",
                         key.len()
                     );
                 }
                 // ESSIV key = sha256(kunci) (32 byte = AES-256), dibuat di bawah.
                 CipherMode::Cbc(iv)
             }
-            other => bail!("mode cipher `{other}` belum didukung"),
+            other => bail!("cipher mode `{other}` is not supported yet"),
         };
         let (data_cipher, xts) = match mode {
             CipherMode::Xts(_) => {
@@ -888,7 +888,7 @@ impl CryptCtx {
             CipherMode::Cbc(_) => None,
         };
         if !sector_size.is_power_of_two() || !(512..=8192).contains(&sector_size) {
-            bail!("ukuran sektor {sector_size} tidak didukung");
+            bail!("unsupported sector size {sector_size}");
         }
         Ok(Self {
             mode,
@@ -929,7 +929,7 @@ impl CryptCtx {
 
     fn crypt_sectors_in_place(&self, sector: u64, buf: &mut [u8], encrypt: bool) -> Result<()> {
         if buf.len() % self.sector_size != 0 {
-            bail!("panjang buffer bukan kelipatan ukuran sektor");
+            bail!("buffer length is not a multiple of the sector size");
         }
         let sec = self.sector_size;
         for (i, chunk) in buf.chunks_exact_mut(sec).enumerate() {
@@ -943,12 +943,12 @@ impl CryptCtx {
         match self.mode {
             CipherMode::Xts(iv_mode) => {
                 if buf.len() < 16 || buf.len() % 16 != 0 {
-                    bail!("XTS butuh kelipatan 16 byte");
+                    bail!("XTS needs a multiple of 16 bytes");
                 }
                 let (c1, c2) = self
                     .xts
                     .as_ref()
-                    .context("konteks XTS tidak diinisialisasi")?;
+                    .context("XTS context is not initialized")?;
                 let iv = self.iv_bytes(iv_sector, iv_mode);
                 let mut tweak = iv;
                 c2.encrypt_block(&mut tweak);
@@ -973,7 +973,7 @@ impl CryptCtx {
             }
             CipherMode::Cbc(iv_mode) => {
                 if buf.len() < 16 || buf.len() % 16 != 0 {
-                    bail!("CBC butuh kelipatan 16 byte");
+                    bail!("CBC needs a multiple of 16 bytes");
                 }
                 let iv = self.iv_bytes(iv_sector, iv_mode);
                 if encrypt {
@@ -1009,7 +1009,7 @@ impl CryptCtx {
     /// Dekripsi satu sektor (indeks relatif terhadap awal data payload).
     pub fn decrypt_sector(&self, sector: u64, buf: &mut [u8]) -> Result<()> {
         if buf.len() != self.sector_size {
-            bail!("ukuran sektor tidak cocok");
+            bail!("sector size mismatch");
         }
         self.crypt_one_sector(self.iv_tweak.wrapping_add(sector), buf, false)
     }
@@ -1017,7 +1017,7 @@ impl CryptCtx {
     /// Enkripsi satu sektor (untuk fixture/test).
     pub fn encrypt_sector(&self, sector: u64, buf: &mut [u8]) -> Result<()> {
         if buf.len() != self.sector_size {
-            bail!("ukuran sektor tidak cocok");
+            bail!("sector size mismatch");
         }
         self.crypt_one_sector(self.iv_tweak.wrapping_add(sector), buf, true)
     }

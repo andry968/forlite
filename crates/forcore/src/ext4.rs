@@ -119,17 +119,17 @@ fn round4(n: usize) -> usize {
 impl<'a> Ext4<'a> {
     pub fn open(view: View<'a>) -> Result<Self> {
         if view.size < 2048 {
-            bail!("ext: volume terlalu kecil");
+            bail!("ext: volume is too small");
         }
         let mut sb = [0u8; 1024];
         view.read_exact(1024, &mut sb)
-            .context("ext: gagal membaca superblock")?;
+            .context("ext: failed to read superblock")?;
         if le16(&sb, 56) != 0xEF53 {
-            bail!("ext: magic superblock bukan 0xEF53");
+            bail!("ext: superblock magic is not 0xEF53");
         }
         let log_bs = le32(&sb, 24);
         if log_bs > 6 {
-            bail!("ext: log_block_size {log_bs} tidak valid");
+            bail!("ext: invalid log_block_size {log_bs}");
         }
         let block_size = 1024u64 << log_bs;
         let incompat = le32(&sb, 96);
@@ -145,7 +145,7 @@ impl<'a> Ext4<'a> {
         let blocks_per_group = le32(&sb, 32);
         let inodes_per_group = le32(&sb, 40);
         if blocks_per_group == 0 || inodes_per_group == 0 || inodes_count == 0 {
-            bail!("ext: geometri superblock tidak valid");
+            bail!("ext: invalid superblock geometry");
         }
         let rev = le32(&sb, 76);
         let mut inode_size = if rev == 0 { 128 } else { le16(&sb, 88) } as u64;
@@ -161,22 +161,22 @@ impl<'a> Ext4<'a> {
             32
         };
         if desc_size < 32 || desc_size as u64 > block_size {
-            bail!("ext: desc_size {desc_size} tidak valid");
+            bail!("ext: invalid desc_size {desc_size}");
         }
 
         let group_count = (blocks_count.saturating_sub(first_data_block as u64))
             .div_ceil(blocks_per_group as u64) as usize;
         if group_count == 0 || group_count > 1_000_000 {
-            bail!("ext: jumlah group {group_count} tidak masuk akal");
+            bail!("ext: unreasonable group count {group_count}");
         }
         let gdt_off = (first_data_block as u64 + 1) * block_size;
         let gdt_len = group_count * desc_size as usize;
         if gdt_len > 64 << 20 {
-            bail!("ext: tabel group descriptor terlalu besar");
+            bail!("ext: group descriptor table is too large");
         }
         let mut gdt = vec![0u8; gdt_len];
         view.read_exact(gdt_off, &mut gdt)
-            .context("ext: gagal membaca tabel group descriptor")?;
+            .context("ext: failed to read group descriptor table")?;
         let mut groups = Vec::with_capacity(group_count);
         for g in 0..group_count {
             let d = &gdt[g * desc_size as usize..(g + 1) * desc_size as usize];
@@ -214,12 +214,12 @@ impl<'a> Ext4<'a> {
 
     fn read_block(&self, blk: u64) -> Result<Vec<u8>> {
         if blk >= self.blocks_count {
-            bail!("ext: block {blk} di luar filesystem");
+            bail!("ext: block {blk} is outside the filesystem");
         }
         let mut b = vec![0u8; self.block_size as usize];
         self.view
             .read_exact(self.block_off(blk), &mut b)
-            .with_context(|| format!("ext: gagal membaca block {blk}"))?;
+            .with_context(|| format!("ext: failed to read block {blk}"))?;
         Ok(b)
     }
 
@@ -235,20 +235,20 @@ impl<'a> Ext4<'a> {
 
     pub fn read_inode(&self, ino: u32) -> Result<Inode> {
         if ino == 0 || ino > self.inodes_count {
-            bail!("ext: inode {ino} di luar rentang (1..{})", self.inodes_count);
+            bail!("ext: inode {ino} is out of range (1..{})", self.inodes_count);
         }
         let group = ((ino - 1) / self.inodes_per_group) as usize;
         let idx = ((ino - 1) % self.inodes_per_group) as u64;
         let grp = *self
             .groups
             .get(group)
-            .with_context(|| format!("ext: group {group} tidak ada"))?;
+            .with_context(|| format!("ext: group {group} does not exist"))?;
         let off = self.block_off(grp.inode_table) + idx * self.inode_size as u64;
         let want = (self.inode_size as usize).min(512);
         let mut b = [0u8; 512];
         self.view
             .read_exact(off, &mut b[..want])
-            .with_context(|| format!("ext: gagal membaca inode {ino}"))?;
+            .with_context(|| format!("ext: failed to read inode {ino}"))?;
         let b = &b[..want];
         let mode = le16(b, 0);
         let mut uid = le16(b, 2) as u32;
@@ -333,16 +333,16 @@ impl<'a> Ext4<'a> {
         out: &mut Vec<Run>,
     ) -> Result<()> {
         if guard == 0 || node.len() < 12 {
-            bail!("ext: extent tree terlalu dalam / rusak");
+            bail!("ext: extent tree is too deep / corrupt");
         }
         if le16(node, 0) != EXTENT_MAGIC {
-            bail!("ext: magic extent salah");
+            bail!("ext: bad extent magic");
         }
         let entries = le16(node, 2) as usize;
         let max = le16(node, 4) as usize;
         let depth = le16(node, 6);
         if entries > max || 12 + entries * 12 > node.len() {
-            bail!("ext: jumlah entri extent tidak valid");
+            bail!("ext: invalid extent entry count");
         }
         if depth == 0 {
             for i in 0..entries {
@@ -437,7 +437,7 @@ impl<'a> Ext4<'a> {
             let b = self.read_u32_at(l2 as u64, (idx % per) as usize)?;
             return Ok(if b == 0 { None } else { Some(b as u64) });
         }
-        bail!("ext: logical block {lblk} di luar jangkauan indirect (file terlalu besar)");
+        bail!("ext: logical block {lblk} is outside indirect range (file too large)");
     }
 
     /// Baca maksimal `max` byte pertama dari inode (file, symlink, dll).
@@ -473,7 +473,7 @@ impl<'a> Ext4<'a> {
                     self.view
                         .read_exact(self.block_off(pblk) + within, &mut out[dst..dst + chunk])
                         .with_context(|| {
-                            format!("ext: gagal membaca data inode {} block {pblk}", inode.ino)
+                            format!("ext: failed to read data of inode {} block {pblk}", inode.ino)
                         })?;
                     pos += chunk as u64;
                 }
@@ -488,7 +488,7 @@ impl<'a> Ext4<'a> {
                     self.view
                         .read_exact(self.block_off(pblk) + within as u64, &mut out[pos..pos + chunk])
                         .with_context(|| {
-                            format!("ext: gagal membaca data inode {} block {pblk}", inode.ino)
+                            format!("ext: failed to read data of inode {} block {pblk}", inode.ino)
                         })?;
                 }
                 pos += chunk;
@@ -507,10 +507,10 @@ impl<'a> Ext4<'a> {
     pub fn read_dir(&self, dir_ino: u32) -> Result<Vec<DirEntry>> {
         let inode = self.read_inode(dir_ino)?;
         if inode.kind() != KIND_DIR {
-            bail!("ext: inode {dir_ino} bukan direktori");
+            bail!("ext: inode {dir_ino} is not a directory");
         }
         if inode.size > 512 << 20 {
-            bail!("ext: direktori inode {dir_ino} terlalu besar ({} byte)", inode.size);
+            bail!("ext: directory inode {dir_ino} is too large ({} bytes)", inode.size);
         }
         let data = self.read_head(&inode, inode.size as usize)?;
         let bs = self.block_size as usize;
@@ -604,9 +604,9 @@ impl<'a> Ext4<'a> {
 
     /// Telusuri seluruh pohon direktori dari inode root (2), streaming per entri.
     pub fn walk_each<F: FnMut(WalkEntry)>(&self, mut f: F) -> Result<()> {
-        let root = self.read_inode(2).context("ext: gagal membaca inode root")?;
+        let root = self.read_inode(2).context("ext: failed to read root inode")?;
         if root.kind() != KIND_DIR {
-            bail!("ext: inode 2 bukan direktori");
+            bail!("ext: inode 2 is not a directory");
         }
         f(WalkEntry {
             inode: 2,

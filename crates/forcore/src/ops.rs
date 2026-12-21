@@ -88,7 +88,7 @@ fn ensure_work_path(
         let t0 = std::time::Instant::now();
         cache::materialize_raw(img, &out)?;
         logs.push(format!(
-            "raw sparse cache ditulis dalam {} ms",
+            "raw sparse cache written in {} ms",
             t0.elapsed().as_millis()
         ));
     }
@@ -137,7 +137,7 @@ fn expand_lvm(
                 });
             }
         }
-        Err(e) => logs.push(format!("lvm    : gagal membaca metadata: {e:#}")),
+        Err(e) => logs.push(format!("lvm    : failed to read metadata: {e:#}")),
     }
 }
 
@@ -161,58 +161,69 @@ fn index_fs_view(
         "ext" => match index_ext4(db, vol.id, view.clone()) {
             Ok(s) => Some(s),
             Err(e) => {
-                logs.push(format!("index  : ext native gagal: {e:#}"));
+                logs.push(format!("index  : native ext failed: {e:#}"));
                 None
             }
         },
         "squashfs" => match crate::squashfs::index_squashfs(db, vol.id, view.clone()) {
             Ok(s) => Some(s),
             Err(e) => {
-                logs.push(format!("index  : squashfs gagal: {e:#}"));
+                logs.push(format!("index  : squashfs failed: {e:#}"));
                 None
             }
         },
         "cpio" => match crate::cpio::index_cpio(db, vol.id, view.clone()) {
             Ok(s) => Some(s),
             Err(e) => {
-                logs.push(format!("index  : cpio gagal: {e:#}"));
+                logs.push(format!("index  : cpio failed: {e:#}"));
                 None
             }
         },
-        "ntfs" | "fat" => {
-            if !allow_tsk {
-                logs.push(format!(
-                    "index  : fs {fs} di dalam LUKS belum didukung TSK (butuh reader native)"
-                ));
-                None
-            } else if vol.segments().is_some() {
-                logs.push(format!("index  : {fs} di dalam LVM belum didukung TSK"));
-                None
-            } else {
-                let wp = match work_path {
-                    Some(p) => p.clone(),
-                    None => {
-                        let p = ensure_work_path(db, vol.source_id, img, case, logs)?;
-                        *work_path = Some(p.clone());
-                        p
-                    }
-                };
-                let iopts = IndexOpts {
-                    sector_offset: vol.offset as u64 / 512,
-                    fs_type: None,
-                };
-                match index_volume(db, vol.id, &wp, &iopts) {
-                    Ok(s) => Some(s),
-                    Err(e) => {
-                        logs.push(format!("index  : TSK gagal: {e:#}"));
+        "ntfs" | "fat" | "exfat" => {
+            let native = match fs {
+                "ntfs" => crate::ntfs::index_ntfs(db, vol.id, view.clone()),
+                "fat" => crate::fat::index_fat(db, vol.id, view.clone()),
+                _ => crate::exfat::index_exfat(db, vol.id, view.clone()),
+            };
+            match native {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    logs.push(format!("index  : native {fs} failed: {e:#}"));
+                    if !allow_tsk {
+                        logs.push(format!(
+                            "index  : fs {fs} inside LUKS is not supported by TSK (needs native reader)"
+                        ));
                         None
+                    } else if vol.segments().is_some() {
+                        logs.push(format!("index  : {fs} inside LVM is not supported by TSK"));
+                        None
+                    } else {
+                        let wp = match work_path {
+                            Some(p) => p.clone(),
+                            None => {
+                                let p = ensure_work_path(db, vol.source_id, img, case, logs)?;
+                                *work_path = Some(p.clone());
+                                p
+                            }
+                        };
+                        let iopts = IndexOpts {
+                            sector_offset: vol.offset as u64 / 512,
+                            fs_type: None,
+                        };
+                        match index_volume(db, vol.id, &wp, &iopts) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                logs.push(format!("index  : TSK failed: {e:#}"));
+                                None
+                            }
+                        }
                     }
                 }
             }
         }
         other => {
             logs.push(format!(
-                "index  : dilewati: fs {other} belum didukung indexer"
+                "index  : skipped: fs {other} is not supported by the indexer"
             ));
             None
         }
@@ -225,7 +236,7 @@ fn index_fs_view(
             0.0
         };
         logs.push(format!(
-            "index  : {} entry ({} dir, {} file, {} deleted) dalam {} ms  [{:.0} entry/s]",
+            "index  : {} entries ({} dirs, {} files, {} deleted) in {} ms  [{:.0} entries/s]",
             s.entries, s.dirs, s.files, s.deleted, s.elapsed_ms, eps
         ));
         if s.files > 0 {
@@ -235,12 +246,12 @@ fn index_fs_view(
             }
             match crate::textindex::index_volume_text(db, view, &src_eff, vol) {
                 Ok(fs_stats) => logs.push(format!(
-                    "ftsfull: {} file teks ({} KB) diindeks dalam {} ms",
+                    "ftsfull: {} text files ({} KB) indexed in {} ms",
                     fs_stats.files_indexed,
                     fs_stats.bytes / 1024,
                     fs_stats.elapsed_ms
                 )),
-                Err(e) => logs.push(format!("ftsfull: gagal indeks teks: {e:#}")),
+                Err(e) => logs.push(format!("ftsfull: text index failed: {e:#}")),
             }
         }
     }
@@ -257,6 +268,19 @@ pub fn add_source_opts(
     case: &Path,
     opts: &AddOpts,
 ) -> Result<AddSummary> {
+    add_source_opts_progress(db, image_path, case, opts, &mut |_, _, _| {})
+}
+
+/// Seperti `add_source_opts`, dengan callback progres `(stage, done, total)`
+/// untuk event SSE (progress bar di landing page).
+pub fn add_source_opts_progress(
+    db: &mut Db,
+    image_path: &Path,
+    case: &Path,
+    opts: &AddOpts,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<AddSummary> {
+    progress("opening image", 0, 4);
     let img = Image::open(image_path)?;
     let mut logs = Vec::new();
     logs.push(format!(
@@ -275,10 +299,11 @@ pub fn add_source_opts(
     )?;
     db.set_source_state(source_id, "indexing", None)?;
 
+    progress("detecting partitions", 1, 4);
     let parts = partition::detect(&img)?;
     if parts.is_empty() {
-        db.set_source_state(source_id, "error", Some("tidak ada volume yang terdeteksi"))?;
-        bail!("tidak ada volume yang terdeteksi");
+        db.set_source_state(source_id, "error", Some("no volumes detected"))?;
+        bail!("no volumes detected");
     }
 
     // 1) Kumpulkan volume kandidat: partisi biasa, lalu pecah LVM2 jadi LV.
@@ -305,9 +330,15 @@ pub fn add_source_opts(
     let mut unlocked: Vec<(i64, Arc<CryptCtx>)> = Vec::new();
     let src_rec = db
         .source_by_id(source_id)?
-        .context("source baru hilang dari DB")?;
+        .context("new source missing from DB")?;
 
+    let n_cands = cands.len().max(1) as u64;
     for (idx, c) in cands.iter().enumerate() {
+        progress(
+            &format!("indexing volume {} of {}", idx + 1, n_cands),
+            2,
+            3 + n_cands,
+        );
         let view = view_for_volume(&img, c.offset, c.length, c.segments.clone());
         let mut info = fsprobe::probe_view(&view, 0)?;
         let mut luks_meta: Option<LuksMeta> = None;
@@ -329,7 +360,7 @@ pub fn add_source_opts(
                                 Ok(dv) => match fsprobe::probe_view(&dv, 0) {
                                     Ok(inner) => {
                                         logs.push(format!(
-                                            "luks   : volume #{} terbuka -> fs {}",
+                                            "luks   : volume #{} unlocked -> fs {}",
                                             idx,
                                             inner.kind.as_str()
                                         ));
@@ -338,23 +369,23 @@ pub fn add_source_opts(
                                         unlocked_ctx = Some(u.ctx);
                                     }
                                     Err(e) => {
-                                        logs.push(format!("luks   : probe fs dalam gagal: {e:#}"));
+                                        logs.push(format!("luks   : inner fs probe failed: {e:#}"));
                                         locked_luks = true;
                                     }
                                 },
                                 Err(e) => {
-                                    logs.push(format!("luks   : data_view gagal: {e:#}"));
+                                    logs.push(format!("luks   : data_view failed: {e:#}"));
                                     locked_luks = true;
                                 }
                             },
                             Err(e) => {
-                                logs.push(format!("luks   : volume #{} gagal unlock: {e:#}", idx));
+                                logs.push(format!("luks   : volume #{} unlock failed: {e:#}", idx));
                                 locked_luks = true;
                             }
                         },
                         None => {
                             logs.push(format!(
-                                "luks   : volume #{} terkunci (passphrase tidak diberikan)",
+                                "luks   : volume #{} locked (no passphrase given)",
                                 idx
                             ));
                             locked_luks = true;
@@ -362,7 +393,7 @@ pub fn add_source_opts(
                     }
                 }
                 Err(e) => {
-                    logs.push(format!("luks   : gagal parse header: {e:#}"));
+                    logs.push(format!("luks   : failed to parse header: {e:#}"));
                     locked_luks = true;
                 }
             }
@@ -424,7 +455,7 @@ pub fn add_source_opts(
                 format!(
                     " (luks{}{})",
                     luks_meta.as_ref().unwrap().version,
-                    if fs_type == "luks" { ", terkunci" } else { "" }
+                    if fs_type == "luks" { ", locked" } else { "" }
                 )
             } else {
                 String::new()
@@ -441,12 +472,12 @@ pub fn add_source_opts(
 
         let vol_rec = db
             .volume_by_id(vol_id)?
-            .context("volume baru hilang dari DB")?;
+            .context("new volume missing from DB")?;
         let index_view = inner_view.as_ref().unwrap_or(&view);
         let is_luks = luks_meta.is_some();
         let allow_tsk = !is_luks;
         if fs_type == "luks" {
-            logs.push("index  : dilewati (LUKS terkunci)".into());
+            logs.push("index  : skipped (LUKS locked)".into());
             continue;
         }
         match index_fs_view(
@@ -462,10 +493,16 @@ pub fn add_source_opts(
         ) {
             Ok(Some(s)) => total_entries += s.entries,
             Ok(None) => {}
-            Err(e) => logs.push(format!("index  : gagal: {e:#}")),
+            Err(e) => logs.push(format!("index  : failed: {e:#}")),
         }
+        progress(
+            &format!("indexed volume {} of {}", idx + 1, n_cands),
+            3 + idx as u64,
+            3 + n_cands,
+        );
     }
 
+    progress("finalizing", 3 + n_cands, 3 + n_cands);
     db.set_source_state(source_id, "ready", None)?;
     Ok(AddSummary {
         source_id,
@@ -492,7 +529,7 @@ pub fn open_view_with_key<'a>(
         Some(meta) => {
             let ctx = key
                 .cloned()
-                .context("volume LUKS terkunci (perlu passphrase/unlock)")?;
+                .context("LUKS volume is locked (passphrase/unlock required)")?;
             luks::data_view(&base, &meta, ctx)
         }
         None => Ok(base),
@@ -506,7 +543,7 @@ pub fn unlock_ctx_for_volume(
     passphrase: &str,
 ) -> Result<Arc<CryptCtx>> {
     let img = Image::open(&src.path)
-        .with_context(|| format!("tidak bisa membuka source {}", src.path))?;
+        .with_context(|| format!("cannot open source {}", src.path))?;
     let container = open_view_from_records(&img, vol);
     let u = luks::unlock(&container, passphrase)?;
     Ok(u.ctx)
@@ -539,20 +576,20 @@ pub fn collect_keys(db: &Db, passphrase: Option<&str>) -> HashMap<i64, Arc<Crypt
 pub fn unlock_volume(db: &mut Db, volume_id: i64, passphrase: &str) -> Result<UnlockSummary> {
     let vol = db
         .volume_by_id(volume_id)?
-        .with_context(|| format!("volume #{volume_id} tidak ada"))?;
+        .with_context(|| format!("volume #{volume_id} does not exist"))?;
     let src = db
         .source_by_id(vol.source_id)?
-        .context("source volume tidak ditemukan")?;
-    let meta = vol.luks_meta().context("volume ini bukan container LUKS")?;
+        .context("source volume not found")?;
+    let meta = vol.luks_meta().context("this volume is not a LUKS container")?;
     let img = Image::open(&src.path)
-        .with_context(|| format!("tidak bisa membuka source {}", src.path))?;
+        .with_context(|| format!("cannot open source {}", src.path))?;
     let container = open_view_from_records(&img, &vol);
     let u = luks::unlock(&container, passphrase)?;
     let data_view = luks::data_view(&container, &u.header.meta, u.ctx.clone())?;
     let info = fsprobe::probe_view(&data_view, 0)?;
     let fs_type = info.kind.as_str().to_string();
     if fs_type == "luks" || fs_type == "unknown" {
-        bail!("isi dalam LUKS tidak dikenali (fs={fs_type})");
+        bail!("unrecognized filesystem inside LUKS (fs={fs_type})");
     }
     let label = info.label.clone();
     let uuid = info.uuid.clone();
@@ -560,7 +597,7 @@ pub fn unlock_volume(db: &mut Db, volume_id: i64, passphrase: &str) -> Result<Un
 
     let mut logs = Vec::new();
     logs.push(format!(
-        "luks   : volume #{} terbuka (LUKS{} {} {})",
+        "luks   : volume #{} unlocked (LUKS{} {} {})",
         volume_id, u.header.meta.version, u.header.meta.cipher, u.header.meta.mode
     ));
     logs.push(format!("volume : #{} fs={}", volume_id, fs_type));
@@ -569,7 +606,7 @@ pub fn unlock_volume(db: &mut Db, volume_id: i64, passphrase: &str) -> Result<Un
     db.set_volume_fs(volume_id, &fs_type, label.as_deref(), uuid.as_deref())?;
     let vol_rec = db
         .volume_by_id(volume_id)?
-        .context("volume hilang setelah update")?;
+        .context("volume missing after update")?;
 
     let mut work_path = None;
     let stats = index_fs_view(
@@ -604,24 +641,171 @@ pub fn read_node_head_key(
     key: Option<&Arc<CryptCtx>>,
 ) -> Result<Vec<u8>> {
     let img = Image::open(&src.path)
-        .with_context(|| format!("tidak bisa membuka source {}", src.path))?;
+        .with_context(|| format!("cannot open source {}", src.path))?;
     let view = open_view_with_key(&img, vol, key)?;
+    read_node_with_view(&view, src, vol, node, max)
+}
+
+/// Baca isi node dari View yang sudah terbuka (plain atau terdekripsi).
+pub fn read_node_with_view(
+    view: &View<'_>,
+    src: &SourceRec,
+    vol: &VolumeRec,
+    node: &NodeRec,
+    max: usize,
+) -> Result<Vec<u8>> {
     match vol.fs_type.as_str() {
         "ext" => {
-            let fs = Ext4::open(view)?;
+            let fs = Ext4::open(view.clone())?;
             fs.read_file_by_ino(node.inode as u32, max)
         }
-        "squashfs" => crate::squashfs::read_node(&view, node.inode, max),
-        "cpio" => crate::cpio::read_node(&view, node.inode, max),
+        "squashfs" => crate::squashfs::read_node(view, node.inode, max),
+        "cpio" => crate::cpio::read_node(view, node.inode, max),
+        "ntfs" => {
+            let fs = crate::ntfs::Ntfs::open(view.clone())?;
+            fs.read_file(node.inode, max)
+        }
+        "fat" => {
+            let fs = crate::fat::Fat::open(view.clone())?;
+            fs.read_file(node.inode, node.size.max(0) as u64, max)
+        }
+        "exfat" => {
+            let fs = crate::exfat::Exfat::open(view.clone())?;
+            fs.read_file(node.inode, node.size.max(0) as u64, max)
+        }
         other => {
             if vol.luks_meta().is_some() {
-                bail!(
-                    "fs `{other}` di dalam LUKS belum didukung untuk dibaca (perlu reader native)"
-                );
+                bail!("fs `{other}` inside LUKS is not readable yet (needs native reader)");
             }
             icat_head(src.work(), vol.offset as u64 / 512, node.inode, max)
         }
     }
+}
+
+/// Export summary for one file or recursive folder download.
+#[derive(Debug, Clone, Default)]
+pub struct ExportSummary {
+    pub files: u64,
+    pub bytes: u64,
+    pub target: String,
+}
+
+fn safe_component(s: &str) -> Result<String> {
+    if s.is_empty() || s == "." || s == ".." || s.contains('/') || s.contains('\\') || s.contains('\0') {
+        bail!("unsafe path component `{s}`");
+    }
+    Ok(s.to_string())
+}
+
+/// Export one file or a folder (recursively) from a volume to `dest_dir` on
+/// the host. Writes nothing into evidence; validates path traversal and
+/// confirms overwrite explicitly.
+pub fn export_node(
+    db: &Db,
+    src: &SourceRec,
+    vol: &VolumeRec,
+    node: &NodeRec,
+    dest_dir: &Path,
+    overwrite: bool,
+    key: Option<&Arc<CryptCtx>>,
+    progress: &mut dyn FnMut(u64, u64, &str),
+) -> Result<ExportSummary> {
+    if !dest_dir.is_dir() {
+        bail!("destination is not a directory: {}", dest_dir.display());
+    }
+    let dest_root = std::fs::canonicalize(dest_dir)
+        .with_context(|| format!("cannot access destination {}", dest_dir.display()))?;
+    let is_dir = node.kind == crate::db::KIND_DIR;
+    let mut jobs: Vec<(NodeRec, PathBuf)> = Vec::new();
+    let mut dirs_to_create: Vec<PathBuf> = Vec::new();
+    let target: PathBuf;
+    if is_dir {
+        let name = safe_component(&node.name)?;
+        target = dest_root.join(&name);
+        dirs_to_create.push(target.clone());
+        let prefix = if node.path == "/" {
+            "/".to_string()
+        } else {
+            format!("{}/", node.path.trim_end_matches('/'))
+        };
+        for n in db.nodes_for_volume(vol.id)? {
+            if n.id == node.id || n.deleted || n.kind != crate::db::KIND_FILE {
+                continue;
+            }
+            let Some(rel) = n.path.strip_prefix(&prefix) else {
+                continue;
+            };
+            let comps: Vec<&str> = rel.split('/').filter(|c| !c.is_empty()).collect();
+            if comps.is_empty() {
+                continue;
+            }
+            let mut out = target.clone();
+            for c in &comps {
+                out.push(safe_component(c)?);
+            }
+            if let Some(par) = out.parent() {
+                if !dirs_to_create.iter().any(|d| d == par) {
+                    dirs_to_create.push(par.to_path_buf());
+                }
+            }
+            jobs.push((n, out));
+        }
+    } else {
+        if node.kind == crate::db::KIND_LINK {
+            bail!("symlinks cannot be downloaded");
+        }
+        let name = if node.name.is_empty() {
+            node.path.rsplit('/').next().unwrap_or("file").to_string()
+        } else {
+            node.name.clone()
+        };
+        let name = safe_component(&name)?;
+        target = dest_root.join(name);
+        jobs.push((node.clone(), target.clone()));
+    }
+    if target.exists() && !overwrite {
+        bail!(
+            "target already exists: {} (confirm overwrite to replace)",
+            target.display()
+        );
+    }
+    if !overwrite {
+        for (_, p) in &jobs {
+            if p.exists() {
+                bail!(
+                    "target already exists: {} (confirm overwrite to replace)",
+                    p.display()
+                );
+            }
+        }
+    }
+    for d in &dirs_to_create {
+        std::fs::create_dir_all(d)?;
+    }
+    let img = Image::open(&src.path)
+        .with_context(|| format!("cannot open source {}", src.path))?;
+    let view = open_view_with_key(&img, vol, key)?;
+    let total = jobs.len() as u64;
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for (i, (n, out)) in jobs.iter().enumerate() {
+        progress(i as u64, total, &n.path);
+        let size = n.size.max(0) as usize;
+        let data = read_node_with_view(&view, src, vol, n, size)?;
+        if let Some(par) = out.parent() {
+            std::fs::create_dir_all(par)?;
+        }
+        std::fs::write(out, &data)
+            .with_context(|| format!("cannot write {}", out.display()))?;
+        files += 1;
+        bytes += data.len() as u64;
+    }
+    progress(total, total, "done");
+    Ok(ExportSummary {
+        files,
+        bytes,
+        target: target.to_string_lossy().to_string(),
+    })
 }
 
 /// Versi lama tanpa kunci (untuk volume non-LUKS).
@@ -644,7 +828,7 @@ pub fn icat_head(work_path: &str, sector_offset: u64, inode: i64, max: usize) ->
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("gagal menjalankan `icat`")?;
+        .context("failed to run `icat`")?;
 
     let mut out = Vec::with_capacity(max.min(1 << 20));
     if let Some(stdout) = child.stdout.take() {

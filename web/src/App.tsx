@@ -1,152 +1,76 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
-  apiText,
+  rawUrl,
   token,
-  type BrowseEntry,
-  type BrowseResult,
   type CaseState,
   type Content,
-  type DeletedFinding,
-  type FlagFinding,
+  type EmailScan,
   type GrepResult,
-  type NameFinding,
   type Node,
+  type Note,
+  type Overview,
   type Source,
   type Tag,
   type TimelineEvent,
   type TreeResult,
   type TriageReport,
+  type WebScan,
 } from "./api";
+import { BrowseDialog } from "./BrowseDialog";
+import { Landing } from "./Landing";
+import { Preview } from "./Preview";
+import {
+  ArtifactsView,
+  GrepSummary,
+  GrepView,
+  OverviewView,
+  RawHitPreview,
+  ReportView,
+  SearchView,
+  TagsView,
+  TimelineView,
+  TriageView,
+} from "./Views";
+import {
+  buildTree,
+  ChevronIcon,
+  defaultPreviewWidth,
+  FileIcon,
+  flattenTree,
+  fmtSize,
+  fmtTime,
+  fmtTimeFull,
+  FolderIcon,
+  KIND_DIR,
+  type FlatRow,
+  type MenuItem,
+  type OpenMenu,
+  type TreeBuild,
+  type TreeNode,
+} from "./util";
 
-const KIND_DIR = 2;
+const TREE_ROW_H = 28;
+const TREE_MIN = 460;
+const PREVIEW_MIN = 300;
+const DIVIDER_W = 6;
 
-function fmtSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const u = ["KB", "MB", "GB", "TB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(1)} ${u[i]}`;
-}
-
-function modeString(kind: number, mode: number): string {
-  const t = kind === 2 ? "d" : kind === 3 ? "l" : "-";
-  const bits: [number, string][] = [
-    [0o400, "r"], [0o200, "w"], [0o100, "x"],
-    [0o040, "r"], [0o020, "w"], [0o010, "x"],
-    [0o004, "r"], [0o002, "w"], [0o001, "x"],
-  ];
-  let s = t;
-  bits.forEach(([b, c], i) => {
-    let ch = mode & b ? c : "-";
-    if (i === 2 && mode & 0o4000) ch = "s";
-    if (i === 5 && mode & 0o2000) ch = "s";
-    if (i === 8 && mode & 0o1000) ch = "t";
-    s += ch;
-  });
-  return s;
-}
-
-function fmtTime(sec: number): string {
-  if (!sec) return "—";
-  const d = new Date(sec * 1000);
-  const p = (x: number) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-function b64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function parentOf(p: string): string {
-  if (p === "/") return "/";
-  const i = p.lastIndexOf("/");
-  return i <= 0 ? "/" : p.slice(0, i);
-}
-
-type TreeNode = {
-  node: Node;
-  children: TreeNode[];
-};
-
-type TreeBuild = {
-  roots: TreeNode[];
-  dirIds: number[];
-  total: number;
-};
-
-type FlatRow = {
-  t: TreeNode;
-  depth: number;
-  hasChildren: boolean;
-  open: boolean;
-};
-
-const TREE_ROW_H = 27;
-
-/// Susun daftar node flat dari DB menjadi pohon; folder selalu di atas,
-/// lalu nama natural (case-insensitive). Anak yatim ditempel di root supaya
-/// tetap terlihat, bukan hilang.
-function buildTree(nodes: Node[]): TreeBuild {
-  const items: TreeNode[] = [];
-  const dirByPath = new Map<string, TreeNode>();
-  for (const n of nodes) {
-    if (n.name === "$OrphanFiles" || n.path === "/" || n.path.startsWith("/$OrphanFiles/")) continue;
-    const tn: TreeNode = { node: n, children: [] };
-    items.push(tn);
-    if (n.kind === KIND_DIR && !dirByPath.has(n.path)) dirByPath.set(n.path, tn);
-  }
-  const roots: TreeNode[] = [];
-  for (const tn of items) {
-    const p = parentOf(tn.node.path);
-    if (p === "/" || p === tn.node.path) {
-      roots.push(tn);
-      continue;
-    }
-    const par = dirByPath.get(p);
-    if (par && par !== tn) par.children.push(tn);
-    else roots.push(tn);
-  }
-  const sortRec = (list: TreeNode[]) => {
-    list.sort((a, b) => {
-      const ad = a.node.kind === KIND_DIR ? 0 : 1;
-      const bd = b.node.kind === KIND_DIR ? 0 : 1;
-      if (ad !== bd) return ad - bd;
-      return a.node.name.localeCompare(b.node.name, undefined, { numeric: true, sensitivity: "base" });
-    });
-    for (const t of list) if (t.children.length) sortRec(t.children);
-  };
-  sortRec(roots);
-  const dirIds: number[] = [];
-  for (const tn of items) if (tn.node.kind === KIND_DIR) dirIds.push(tn.node.id);
-  return { roots, dirIds, total: items.length };
-}
-
-function FolderIcon() {
-  return (
-    <svg className="ico dir" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M3 5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z" />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg className="ico file" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6" />
-    </svg>
-  );
-}
+type Panel = "main" | "overview" | "timeline" | "artifacts" | "tags" | "triage" | "report" | "grep";
+type SearchMode = "file" | "content" | "all";
 
 export default function App() {
+  const [phase, setPhase] = useState<"loading" | "landing" | "workspace">("loading");
+  useEffect(() => {
+    api<CaseState>("/api/state")
+      .then(() => setPhase("workspace"))
+      .catch(() => setPhase("landing"));
+  }, []);
+  if (phase === "loading") return <div className="muted pad">Loading…</div>;
+  if (phase === "landing") return <Landing onEnter={() => setPhase("workspace")} />;
+  return <Workspace onClosed={() => setPhase("landing")} />;
+}
+
+function Workspace({ onClosed }: { onClosed: () => void }) {
   const [st, setSt] = useState<CaseState | null>(null);
   const [sourceId, setSourceId] = useState<number | null>(null);
   const [tree, setTree] = useState<TreeBuild | null>(null);
@@ -154,17 +78,34 @@ export default function App() {
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [revealId, setRevealId] = useState<number | null>(null);
   const [revealSeq, setRevealSeq] = useState(0);
-  const [browseOpen, setBrowseOpen] = useState(false);
+  const [browseAddOpen, setBrowseAddOpen] = useState(false);
   const [selected, setSelected] = useState<{ node: Node; volumeId: number } | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [content, setContent] = useState<Content | null>(null);
-  const [view, setView] = useState<"text" | "hex">("text");
+  const [rawHit, setRawHit] = useState<{
+    source_id: number;
+    offset: number;
+    pattern_text: string;
+    context: string;
+    work_path: string;
+  } | null>(null);
+
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(
+    () => typeof localStorage !== "undefined" && localStorage.getItem("forlite.sidebarHidden") === "1"
+  );
+  const [previewWidth, setPreviewWidth] = useState<number>(() => {
+    const saved = Number(typeof localStorage !== "undefined" ? localStorage.getItem("forlite.previewWidth") : "");
+    return Number.isFinite(saved) && saved >= PREVIEW_MIN ? saved : defaultPreviewWidth();
+  });
+  const [areaW, setAreaW] = useState<number>(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
+  const areaRef = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState("");
-  const [searchAll, setSearchAll] = useState(true);
-  const [contentSearch, setContentSearch] = useState(false);
+  const [searchMode, setSearchMode] = useState<SearchMode>("file");
   const [searchRes, setSearchRes] = useState<Node[] | null>(null);
 
-  const [panel, setPanel] = useState<"browse" | "timeline" | "tags" | "triage" | "report">("browse");
+  const [panel, setPanel] = useState<Panel>("main");
+  const [artKind, setArtKind] = useState<"email" | "web">("email");
   const [timeline, setTimeline] = useState<TimelineEvent[] | null>(null);
   const [tagsList, setTagsList] = useState<Tag[] | null>(null);
 
@@ -173,17 +114,36 @@ export default function App() {
   const [triageQuick, setTriageQuick] = useState(false);
   const [triageAll, setTriageAll] = useState(true);
 
-  const [reportFormat, setReportFormat] = useState<"md" | "html" | "json">("html");
-  const [reportQuick, setReportQuick] = useState(false);
-  const [reportAll, setReportAll] = useState(true);
-  const [reportPreview, setReportPreview] = useState<string | null>(null);
-  const [reportBusy, setReportBusy] = useState(false);
+  // M8 overview data (fetched on demand when the Overview tab is open).
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewErr, setOverviewErr] = useState<string | null>(null);
+  const [overviewSeq, setOverviewSeq] = useState(0);
+
+  // M9 sidebar ANALYSIS dock: analyst notes across files, case note, artifact shortcuts.
+  const [dockOpen, setDockOpen] = useState<boolean>(
+    () => typeof localStorage === "undefined" || localStorage.getItem("forlite.dockOpen") !== "0"
+  );
+  const [dockHeight, setDockHeight] = useState<number>(() => {
+    const v = Number(typeof localStorage !== "undefined" ? localStorage.getItem("forlite.dockHeight") : "");
+    return Number.isFinite(v) && v >= 120 && v <= 700 ? v : 230;
+  });
+  const [dockNotes, setDockNotes] = useState<Note[]>([]);
+  const [dockNotesLoading, setDockNotesLoading] = useState(false);
+  const [dockNotesQ, setDockNotesQ] = useState("");
+  const [notesSeq, setNotesSeq] = useState(0);
+  const [artCounts, setArtCounts] = useState<{ email: number | null; web: number | null }>({
+    email: null,
+    web: null,
+  });
+  const [caseNote, setCaseNote] = useState("");
+  const [caseNoteDraft, setCaseNoteDraft] = useState("");
+  const [caseNoteBusy, setCaseNoteBusy] = useState(false);
 
   const [unlockPass, setUnlockPass] = useState("");
   const [unlocking, setUnlocking] = useState(false);
   const [addPass, setAddPass] = useState("");
 
-  const [grepMode, setGrepMode] = useState(false);
   const [grepPattern, setGrepPattern] = useState("");
   const [grepCtf, setGrepCtf] = useState(true);
   const [grepAll, setGrepAll] = useState(true);
@@ -193,54 +153,189 @@ export default function App() {
   const [addPath, setAddPath] = useState("");
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [exportReq, setExportReq] = useState<{ node: Node; volumeId: number } | null>(null);
+  const [destOpen, setDestOpen] = useState(false);
+  const [exportLastDir, setExportLastDir] = useState("");
+
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const activeScopeRef = useRef<HTMLElement | null>(null);
 
   const contentReq = useRef(0);
+  const searchReq = useRef(0);
 
-  const refresh = useCallback(async (pick?: number) => {
-    try {
-      const s = await api<CaseState>("/api/state");
-      setSt(s);
-      setSourceId((prev) => pick ?? prev ?? s.sources[0]?.id ?? null);
-    } catch (e) {
-      setErr(String(e));
-    }
-  }, []);
+  const refresh = useCallback(
+    async (pick?: number) => {
+      try {
+        const s = await api<CaseState>("/api/state");
+        setSt(s);
+        setSourceId((prev) => {
+          if (pick !== undefined) return pick;
+          if (prev !== null && s.sources.some((x) => x.id === prev)) return prev;
+          return s.sources[0]?.id ?? null;
+        });
+      } catch (e) {
+        const msg = String(e);
+        if (msg.includes("no case is open")) onClosed();
+        else setErr(msg);
+      }
+    },
+    [onClosed]
+  );
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // Server mengirim event saat source selesai/gagal diindeks (dari tab lain
-  // atau request yang masih berjalan) -> muat ulang daftar source.
+  const replaceTagsInContent = (updater: (tags: Tag[]) => Tag[]) => {
+    setContent((c) => (c ? { ...c, tags: updater(c.tags) } : c));
+  };
+
+  const reloadTagsIfOpen = useCallback(
+    async (isOpen: boolean) => {
+      if (!isOpen) return;
+      try {
+        const r = await api<{ tags: Tag[] }>("/api/tags");
+        setTagsList(r.tags);
+      } catch (e) {
+        setErr(String(e));
+      }
+    },
+    []
+  );
+
+  // Server-sent events: refresh case state and show export progress.
   useEffect(() => {
     if (!token) return;
     const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
-    const onChange = () => void refresh();
-    es.addEventListener("change", onChange);
+    const onChange = (ev: MessageEvent) => {
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = JSON.parse(ev.data as string) as Record<string, unknown>;
+      } catch {
+        /* ignore non-JSON events */
+      }
+      if (data && data.type === "export") {
+        if (data.state === "progress") {
+          setExportMsg(`Exporting ${data.done}/${data.total}: ${String(data.current)}`);
+        } else if (data.state === "done") {
+          setExportMsg(
+            `Export complete: ${String(data.files)} files (${fmtSize(Number(data.bytes))}) → ${String(data.target)}`
+          );
+        } else if (data.state === "error") {
+          setErr(String(data.error));
+        }
+        return;
+      }
+      void refresh();
+    };
+    es.addEventListener("change", onChange as EventListener);
     return () => {
-      es.removeEventListener("change", onChange);
+      es.removeEventListener("change", onChange as EventListener);
       es.close();
     };
   }, [refresh]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("forlite.sidebarHidden", sidebarHidden ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [sidebarHidden]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("forlite.previewWidth", String(Math.round(previewWidth)));
+    } catch {
+      /* ignore */
+    }
+  }, [previewWidth]);
+
+  // Menus close on any outside click / scroll / Escape.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  // Ctrl/Cmd+B hides/shows sidebar; Ctrl/Cmd+A selects only the active section.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const inField =
+        !!t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        if (inField) return;
+        e.preventDefault();
+        setSidebarHidden((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        if (inField) return;
+        const scope = activeScopeRef.current;
+        if (!scope) return;
+        e.preventDefault();
+        const sel = window.getSelection();
+        if (!sel) return;
+        sel.removeAllRanges();
+        const range = document.createRange();
+        range.selectNodeContents(scope);
+        sel.addRange(range);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Track center+preview area width to clamp the preview pane.
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const update = () => setAreaW(el.clientWidth || window.innerWidth);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    window.addEventListener("resize", update);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [sidebarHidden]);
+
   const src: Source | null = st?.sources.find((s) => s.id === sourceId) ?? null;
   const volume = src?.volumes[0] ?? null;
 
-  const pickSource = useCallback((id: number) => {
-    if (id === sourceId) return;
-    setSourceId(id);
-    setCollapsed(new Set());
-    setSelected(null);
-    setContent(null);
-    setQuery("");
-    setSearchRes(null);
-    setGrepMode(false);
-    setGrepRes(null);
-    setPanel("browse");
-  }, [sourceId]);
+  const pickSource = useCallback(
+    (id: number) => {
+      if (id === sourceId) return;
+      setSourceId(id);
+      setSelected(null);
+      setContent(null);
+      setPreviewOpen(false);
+      setRawHit(null);
+      setQuery("");
+      setSearchRes(null);
+      setPanel("main");
+    },
+    [sourceId]
+  );
 
-  // Muat seluruh pohon satu volume sekaligus supaya semua folder/file
-  // langsung terlihat di tree (tanpa klik satu per satu).
+  // Load the whole tree for one volume, then start fully collapsed.
   useEffect(() => {
     if (!volume) {
       setTree(null);
@@ -253,7 +348,9 @@ export default function App() {
     api<TreeResult>(`/api/tree?volume_id=${volume.id}`)
       .then((r) => {
         if (cancel) return;
-        setTree(buildTree(r.nodes));
+        const b = buildTree(r.nodes);
+        setTree(b);
+        setCollapsed(new Set(b.dirIds));
         setTreeLoading(false);
       })
       .catch((e) => {
@@ -264,92 +361,321 @@ export default function App() {
     return () => {
       cancel = true;
     };
-    // volume?.fs_type / stats.total berubah setelah unlock LUKS (id tetap),
-    // jadi ikut jadi dependency agar tree di-refresh.
   }, [volume?.id, volume?.fs_type, volume?.stats.total]);
 
-  // pencarian nama (debounce)
+  // Search (debounced): File (names), Content (FTS5), All (merged, deduped).
   useEffect(() => {
     const q = query.trim();
     if (!q) {
       setSearchRes(null);
       return;
     }
+    const id = ++searchReq.current;
     const t = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ q, limit: "200" });
-        if (contentSearch) {
-          if (!searchAll && volume) params.set("volume_id", String(volume.id));
+        if (searchMode === "file") {
+          params.set("all", "true");
+          const r = await api<{ results: Node[] }>(`/api/search?${params.toString()}`);
+          if (id !== searchReq.current) return;
+          setSearchRes(r.results.filter((n) => n.name !== "$OrphanFiles"));
+        } else if (searchMode === "content") {
           const r = await api<{ results: Node[] }>(`/api/search-content?${params.toString()}`);
+          if (id !== searchReq.current) return;
           setSearchRes(r.results);
         } else {
-          if (!searchAll && volume) params.set("volume_id", String(volume.id));
-          else params.set("all", "true");
-          const r = await api<{ results: Node[] }>(`/api/search?${params.toString()}`);
-          setSearchRes(r.results.filter((n) => n.name !== "$OrphanFiles"));
+          const nameP = api<{ results: Node[] }>(`/api/search?${params.toString()}&all=true`);
+          const contentP = api<{ results: Node[] }>(`/api/search-content?${params.toString()}`);
+          const [nr, cr] = await Promise.all([nameP, contentP]);
+          if (id !== searchReq.current) return;
+          const seen = new Map<string, Node>();
+          for (const n of nr.results) {
+            if (n.name === "$OrphanFiles") continue;
+            seen.set(`${n.volume_id}:${n.path}`, n);
+          }
+          for (const n of cr.results) {
+            const k = `${n.volume_id}:${n.path}`;
+            const prev = seen.get(k);
+            seen.set(k, prev ? { ...prev, snippet: n.snippet } : n);
+          }
+          setSearchRes(Array.from(seen.values()));
         }
       } catch (e) {
-        setErr(String(e));
+        if (id === searchReq.current) setErr(String(e).replace(/^Error:\s*/, ""));
       }
     }, 220);
     return () => clearTimeout(t);
-  }, [query, searchAll, contentSearch, volume?.id]);
+  }, [query, searchMode]);
 
-  // Muat timeline / daftar tag saat panel dibuka atau case berubah.
+  // Load timeline / tags when the panel opens or the case changes.
   useEffect(() => {
     if (panel === "timeline") {
       api<{ events: TimelineEvent[] }>("/api/timeline?limit=500")
         .then((r) => setTimeline(r.events))
-        .catch((e) => setErr(String(e)));
+        .catch((e) => setErr(String(e).replace(/^Error:\s*/, "")));
     } else if (panel === "tags") {
-      api<{ tags: Tag[] }>("/api/tags")
-        .then((r) => setTagsList(r.tags))
-        .catch((e) => setErr(String(e)));
+      reloadTagsIfOpen(true);
     }
-  }, [panel, st]);
+  }, [panel, st, reloadTagsIfOpen]);
 
-  const selectFile = useCallback(
-    async (node: Node, volumeId: number) => {
-      setSelected({ node, volumeId });
-      setContent(null);
-      setView("text");
-      const reqId = ++contentReq.current;
+  // Overview (M8): fetch when the Overview tab is open or data is invalidated.
+  useEffect(() => {
+    if (panel !== "overview") return;
+    let cancel = false;
+    setOverviewLoading(true);
+    setOverviewErr(null);
+    api<Overview>("/api/overview")
+      .then((r) => {
+        if (!cancel) setOverview(r);
+      })
+      .catch((e) => {
+        if (!cancel) setOverviewErr(String(e).replace(/^Error:\s*/, ""));
+      })
+      .finally(() => {
+        if (!cancel) setOverviewLoading(false);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [panel, st, overviewSeq]);
+
+  // Sidebar ANALYSIS dock (M9): cross-file analyst notes (optionally filtered).
+  useEffect(() => {
+    let cancel = false;
+    const t = setTimeout(async () => {
+      setDockNotesLoading(true);
       try {
-        const c = await api<Content>(
-          `/api/content?volume_id=${volumeId}&path=${encodeURIComponent(node.path)}`
-        );
-        if (reqId !== contentReq.current) return;
-        setContent(c);
-        setView(c.preview === "hex" ? "hex" : "text");
-      } catch (e) {
-        if (reqId === contentReq.current) setErr(String(e));
+        const params = new URLSearchParams();
+        const q = dockNotesQ.trim();
+        if (q) params.set("q", q);
+        const qs = params.toString();
+        const r = await api<{ notes: Note[] }>(`/api/notes${qs ? `?${qs}` : ""}`);
+        if (!cancel) setDockNotes(r.notes);
+      } catch {
+        /* dock errors are non-fatal */
+      } finally {
+        if (!cancel) setDockNotesLoading(false);
+      }
+    }, dockNotesQ.trim() ? 220 : 0);
+    return () => {
+      cancel = true;
+      clearTimeout(t);
+    };
+  }, [notesSeq, dockNotesQ, st]);
+
+  // Dock artifact shortcut counts (cached server-side by artifact kind+sig).
+  useEffect(() => {
+    if (!dockOpen || !st || st.sources.length === 0) return;
+    let cancel = false;
+    Promise.allSettled([api<EmailScan>("/api/artifacts/email"), api<WebScan>("/api/artifacts/web")]).then(
+      ([er, wr]) => {
+        if (cancel) return;
+        setArtCounts({
+          email: er.status === "fulfilled" ? er.value.messages.length : null,
+          web:
+            wr.status === "fulfilled"
+              ? wr.value.history.length + wr.value.downloads.length + wr.value.bookmarks.length + wr.value.search.length
+              : null,
+        });
+      }
+    );
+    return () => {
+      cancel = true;
+    };
+  }, [dockOpen, st]);
+
+  // Case-level note (stored in the case DB meta table).
+  useEffect(() => {
+    if (!st) return;
+    let cancel = false;
+    api<{ body: string }>("/api/case-note")
+      .then((r) => {
+        if (cancel) return;
+        setCaseNote(r.body);
+        setCaseNoteDraft(r.body);
+      })
+      .catch(() => {
+        /* case note is optional */
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [st?.case_id]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("forlite.dockOpen", dockOpen ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [dockOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("forlite.dockHeight", String(Math.round(dockHeight)));
+    } catch {
+      /* ignore */
+    }
+  }, [dockHeight]);
+
+  const selectFile = useCallback(async (node: Node, volumeId: number) => {
+    if (node.kind === KIND_DIR) return;
+    setSelected({ node, volumeId });
+    setPreviewOpen(true);
+    setRawHit(null);
+    setContent(null);
+    const reqId = ++contentReq.current;
+    try {
+      const c = await api<Content>(
+        `/api/content?volume_id=${volumeId}&path=${encodeURIComponent(node.path)}`
+      );
+      if (reqId !== contentReq.current) return;
+      setContent(c);
+    } catch (e) {
+      if (reqId === contentReq.current) setErr(String(e).replace(/^Error:\s*/, ""));
+    }
+  }, []);
+
+  // Open an entry from any panel: preview only, panel/source stay intact.
+  const openEntry = useCallback(
+    (n: Node) => {
+      const vid = n.volume_id;
+      if (vid === undefined || vid === null) {
+        setErr("This item has no volume id");
+        return;
+      }
+      if (n.kind === KIND_DIR) {
+        void selectFile(n, vid);
+        return;
+      }
+      void selectFile(n, vid);
+    },
+    [selectFile]
+  );
+
+  // See in Main: switch to Main, reveal node in tree, open preview.
+  const bumpNotes = useCallback(() => {
+    setNotesSeq((v) => v + 1);
+    setOverviewSeq((v) => v + 1);
+  }, []);
+
+  const openNote = useCallback(
+    (nt: Note) => {
+      if (nt.volume_id === undefined || nt.volume_id === null || !nt.path) return;
+      openEntry({
+        id: nt.node_id,
+        inode: 0,
+        name: nt.name ?? nt.path.split("/").pop() ?? nt.path,
+        path: nt.path,
+        kind: 1,
+        size: 0,
+        mode: 0,
+        uid: 0,
+        gid: 0,
+        mtime: 0,
+        deleted: !!nt.deleted,
+        volume_id: nt.volume_id,
+        source_id: nt.source_id,
+      });
+    },
+    [openEntry]
+  );
+
+  const saveCaseNote = useCallback(async () => {
+    setCaseNoteBusy(true);
+    try {
+      const r = await api<{ body: string }>("/api/case-note", {
+        method: "PUT",
+        body: JSON.stringify({ body: caseNoteDraft }),
+      });
+      setCaseNote(r.body);
+      setOverviewSeq((v) => v + 1);
+    } catch (e) {
+      setErr(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setCaseNoteBusy(false);
+    }
+  }, [caseNoteDraft]);
+
+  const seeInMain = useCallback(
+    (n: Node) => {
+      const vid = n.volume_id;
+      if (vid === undefined || vid === null || !st) return;
+      let sid = n.source_id;
+      if (sid === undefined || sid === null) {
+        for (const s of st.sources) {
+          if (s.volumes.some((v) => v.id === vid)) {
+            sid = s.id;
+            break;
+          }
+        }
+      }
+      setPanel("main");
+      setQuery("");
+      setRawHit(null);
+      if (sid !== undefined && sid !== sourceId) setSourceId(sid);
+      setRevealId(n.id || null);
+      setRevealSeq((v) => v + 1);
+      if (n.kind !== KIND_DIR) void selectFile(n, vid);
+    },
+    [st, sourceId, selectFile]
+  );
+
+  const openTreeFile = useCallback(
+    (n: Node) => {
+      if (!volume) return;
+      void selectFile(n, volume.id);
+    },
+    [volume, selectFile]
+  );
+
+  const copyToClipboard = useCallback(
+    async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        setErr("Clipboard is not available");
       }
     },
     []
   );
 
-  const openEntry = useCallback(
-    (n: Node, volumeId: number, sourceOfNode?: number) => {
-      if (sourceOfNode && sourceOfNode !== sourceId) setSourceId(sourceOfNode);
-      setPanel("browse");
-      setRevealId(n.id || null);
-      setRevealSeq((v) => v + 1);
-      if (n.kind !== KIND_DIR) {
-        void selectFile(n, volumeId);
-      }
-    },
-    [selectFile, sourceId]
-  );
-
-  // Klik file di tree: pilih untuk preview tanpa menggulir ulang tree.
-  const openTreeFile = useCallback(
-    (n: Node) => {
-      if (!volume) return;
-      setPanel("browse");
-      void selectFile(n, volume.id);
-    },
-    [volume, selectFile]
-  );
+  const openMenu: OpenMenu = useCallback((e, opts) => {
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest("input, textarea, select")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    let scope = (e.currentTarget as HTMLElement | null)?.closest("[data-scope]") as HTMLElement | null;
+    if (!scope) scope = activeScopeRef.current;
+    if (scope) activeScopeRef.current = scope;
+    const selText = window.getSelection()?.toString() ?? "";
+    const copy = () => {
+      const txt = selText.trim() ? selText : opts?.copyText ?? scope?.innerText ?? "";
+      void copyToClipboard(txt);
+    };
+    const selectAll = () => {
+      if (!scope) return;
+      const sel = window.getSelection();
+      if (!sel) return;
+      sel.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(scope);
+      sel.addRange(range);
+    };
+    const items: MenuItem[] = [
+      { label: "Copy", onClick: copy },
+      { label: "Select all", onClick: selectAll },
+    ];
+    if (opts?.extra && opts.extra.length > 0) {
+      items.push({ separator: true });
+      items.push(...opts.extra);
+    }
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 200),
+      y: Math.min(e.clientY, window.innerHeight - 32 * items.length - 16),
+      items,
+    });
+  }, [copyToClipboard]);
 
   const addTag = useCallback(
     async (nodeId: number, label: string) => {
@@ -358,35 +684,37 @@ export default function App() {
           method: "POST",
           body: JSON.stringify({ node_id: nodeId, label }),
         });
-        setContent((c) =>
-          c && c.node.id === nodeId
-            ? { ...c, tags: [...c.tags.filter((x) => x.label !== t.label), { ...t, node_id: nodeId }] }
-            : c
-        );
-        setTagsList(null);
+        replaceTagsInContent((tags) => [...tags.filter((x) => x.label !== t.label), { ...t, node_id: nodeId }]);
+        await reloadTagsIfOpen(panel === "tags");
+        setOverviewSeq((v) => v + 1);
       } catch (e) {
-        setErr(String(e));
+        setErr(String(e).replace(/^Error:\s*/, ""));
       }
     },
-    []
+    [panel, reloadTagsIfOpen]
   );
 
-  const removeTag = useCallback(async (tagId: number) => {
-    try {
-      await api<{ removed: number }>(`/api/tags/${tagId}`, { method: "DELETE" });
-      setContent((c) => (c ? { ...c, tags: c.tags.filter((t) => t.id !== tagId) } : c));
-      setTagsList(null);
-    } catch (e) {
-      setErr(String(e));
-    }
-  }, []);
+  const removeTag = useCallback(
+    async (tagId: number) => {
+      try {
+        await api<{ removed: number }>(`/api/tags/${tagId}`, { method: "DELETE" });
+        replaceTagsInContent((tags) => tags.filter((t) => t.id !== tagId));
+        await reloadTagsIfOpen(panel === "tags");
+        setOverviewSeq((v) => v + 1);
+      } catch (e) {
+        setErr(String(e).replace(/^Error:\s*/, ""));
+      }
+    },
+    [panel, reloadTagsIfOpen]
+  );
 
   const runGrep = useCallback(async () => {
     const pat = grepPattern.trim();
     if (!pat && !grepCtf) return;
     setGrepBusy(true);
-    setGrepMode(true);
     setGrepRes(null);
+    setPanel("grep");
+    setQuery("");
     try {
       const body: Record<string, unknown> = {
         pattern: pat,
@@ -398,7 +726,7 @@ export default function App() {
       const r = await api<GrepResult>("/api/grep", { method: "POST", body: JSON.stringify(body) });
       setGrepRes(r);
     } catch (e) {
-      setErr(String(e));
+      setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
       setGrepBusy(false);
     }
@@ -419,7 +747,7 @@ export default function App() {
       setAddPass("");
       await refresh(r.source_id);
     } catch (e) {
-      setErr(String(e));
+      setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
       setAdding(false);
     }
@@ -428,7 +756,7 @@ export default function App() {
   const unlockVolume = useCallback(
     async (volumeId: number) => {
       if (!unlockPass) {
-        setErr("Passphrase LUKS kosong");
+        setErr("LUKS passphrase is empty");
         return;
       }
       setUnlocking(true);
@@ -440,7 +768,7 @@ export default function App() {
         setUnlockPass("");
         await refresh();
       } catch (e) {
-        setErr(String(e));
+        setErr(String(e).replace(/^Error:\s*/, ""));
       } finally {
         setUnlocking(false);
       }
@@ -455,845 +783,765 @@ export default function App() {
       if (!triageAll && sourceId) body.source_id = sourceId;
       const r = await api<TriageReport>("/api/triage", { method: "POST", body: JSON.stringify(body) });
       setTriageRes(r);
+      setOverviewSeq((v) => v + 1);
     } catch (e) {
-      setErr(String(e));
+      setErr(String(e).replace(/^Error:\s*/, ""));
     } finally {
       setTriageBusy(false);
     }
   }, [triageQuick, triageAll, sourceId]);
 
-  const runReport = useCallback(async () => {
-    setReportBusy(true);
+  const closeCase = useCallback(async () => {
     try {
-      const params = new URLSearchParams({ format: reportFormat, quick: String(reportQuick) });
-      if (!reportAll && sourceId) params.set("source_id", String(sourceId));
-      const r = await apiText(`/api/report?${params.toString()}`);
-      setReportPreview(r.text);
+      await api(`/api/cases/${encodeURIComponent(st?.case_id ?? "current")}/close`, { method: "POST" });
     } catch (e) {
-      setErr(String(e));
-    } finally {
-      setReportBusy(false);
+      setErr(String(e).replace(/^Error:\s*/, ""));
+      return;
     }
-  }, [reportFormat, reportQuick, reportAll, sourceId]);
+    onClosed();
+  }, [st?.case_id, onClosed]);
 
-  const downloadReport = useCallback(() => {
-    if (reportPreview === null) return;
-    const mime =
-      reportFormat === "html" ? "text/html" : reportFormat === "json" ? "application/json" : "text/markdown";
-    const blob = new Blob([reportPreview], { type: `${mime};charset=utf-8` });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `laporan.forlite.${reportFormat === "md" ? "md" : reportFormat}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, [reportPreview, reportFormat]);
-
-  const openFinding = useCallback(
-    (source_id: number, volume_id: number, path: string, node_id: number | undefined, deleted: boolean) => {
-      const name = path.split("/").pop() || path;
-      openEntry(
-        {
-          id: node_id ?? 0,
-          inode: 0,
-          name,
-          path,
-          kind: 1,
-          size: 0,
-          mode: 0,
-          uid: 0,
-          gid: 0,
-          mtime: 0,
-          deleted,
-          volume_id,
-          source_id,
-        },
-        volume_id,
-        source_id
-      );
+  const doExport = useCallback(
+    async (node: Node, volumeId: number, dest: string, overwrite: boolean) => {
+      setExportMsg(`Exporting ${node.name}…`);
+      try {
+        const r = await api<{ files: number; bytes: number; target: string }>("/api/export", {
+          method: "POST",
+          body: JSON.stringify({ volume_id: volumeId, path: node.path, dest_dir: dest, overwrite }),
+        });
+        setExportMsg(`Exported ${r.files} files (${fmtSize(r.bytes)}) to ${r.target}`);
+      } catch (e) {
+        const msg = String(e).replace(/^Error:\s*/, "");
+        if (!overwrite && msg.includes("already exists")) {
+          if (window.confirm(`${msg}\n\nOverwrite the existing target?`)) {
+            await doExport(node, volumeId, dest, true);
+            return;
+          }
+          setExportMsg(null);
+          return;
+        }
+        setExportMsg(null);
+        setErr(msg);
+      }
     },
-    [openEntry]
+    []
   );
 
-  const centerMode: "grep" | "search" | "browse" | "timeline" | "tags" | "triage" | "report" = grepMode
-    ? "grep"
-    : query.trim()
-      ? "search"
-      : panel;
+  const centerMode: Panel | "search" = query.trim() && panel !== "grep" ? "search" : panel;
 
-  const viewLabel =
-    centerMode === "browse"
-      ? src
-        ? `${src.path.split("/").pop() || src.path}${volume?.label ? ` · ${volume.label}` : ""}`
-        : "Browse"
-      : centerMode === "search"
-        ? "Hasil pencarian"
-        : centerMode === "timeline"
-          ? "Timeline"
-          : centerMode === "tags"
-            ? "Tag bukti"
-            : centerMode === "triage"
-              ? "Triage CTF"
-              : centerMode === "report"
-                ? "Report case"
-                : "Grep byte mentah";
+  const overlay = areaW < TREE_MIN + PREVIEW_MIN + DIVIDER_W;
+  const maxPreview = Math.max(PREVIEW_MIN, areaW - TREE_MIN - DIVIDER_W);
+  const effPreviewW = Math.min(Math.max(previewWidth, PREVIEW_MIN), maxPreview);
+  const showRight = !!rawHit || (previewOpen && !!selected);
+
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (overlay) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = effPreviewW;
+    const move = (ev: PointerEvent) => {
+      const next = startW - (ev.clientX - startX);
+      setPreviewWidth(Math.min(Math.max(next, PREVIEW_MIN), maxPreview));
+    };
+    const up = () => {
+      document.body.classList.remove("resizing");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const startDockDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = dockHeight;
+    const sidebar = (e.currentTarget as HTMLElement).closest(".sidebar") as HTMLElement | null;
+    const move = (ev: PointerEvent) => {
+      const total = sidebar?.clientHeight ?? window.innerHeight;
+      const max = Math.max(120, total - 220);
+      setDockHeight(Math.min(Math.max(startH - (ev.clientY - startY), 110), max));
+    };
+    const up = () => {
+      document.body.classList.remove("resizing-row");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    document.body.classList.add("resizing-row");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const navItems: { key: Panel; label: string; title: string }[] = [
+    { key: "main", label: "Main", title: "Volume tree" },
+    { key: "overview", label: "Overview", title: "Case overview" },
+    { key: "timeline", label: "Timeline", title: "Timeline of all files (mtime)" },
+    { key: "artifacts", label: "Artifacts", title: "Email and web artifacts (Chrome/Firefox) extracted from the case" },
+    { key: "tags", label: "Tags", title: "Evidence tags" },
+    { key: "triage", label: "Triage", title: "CTF triage: flags, suspicious names, deleted files" },
+    { key: "report", label: "Report", title: "Interactive case report" },
+  ];
+
+  const placeholder =
+    searchMode === "content"
+      ? "Search file contents (FTS5)…"
+      : searchMode === "all"
+        ? "Search file names and contents…"
+        : "Search file names…";
+
+  const showUnlock = volume?.luks && (volume.luks_locked || !volume.key_in_memory);
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">◈</span> forlite
+      <header className="topbar two-rows">
+        <div className="topbar-row1">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">◈</span> Forlite
+            <span className="brand-sep">·</span>
+            <span className="case-title" title={st?.case_path ?? ""}>{st?.case_title ?? st?.case ?? ""}</span>
+            <span className="brand-sep">·</span>
+            <span className="brand-ver">v1.0</span>
+          </div>
         </div>
-        <div className="case-path" title={st?.case ?? ""}>
-          {st?.case ?? ""}
+        <div className="topbar-row2">
+          <nav className="text-nav" aria-label="Views">
+            {navItems.map((it) => (
+              <button
+                key={it.key}
+                className={"nav-link" + (!query.trim() && panel === it.key ? " active" : "")}
+                aria-pressed={!query.trim() && panel === it.key}
+                title={it.title}
+                onClick={() => {
+                  setQuery("");
+                  setRawHit(null);
+                  setPanel(it.key);
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </nav>
+          <div className="spacer" />
+          <div className="search-bar">
+            <input
+              className="input search"
+              placeholder={placeholder}
+              aria-label="Search evidence"
+              value={query}
+              onChange={(e) => {
+                const v = e.target.value;
+                setQuery(v);
+                if (v && panel === "grep") setPanel("main");
+                setRawHit(null);
+              }}
+            />
+            <div className="radio-group" role="radiogroup" aria-label="Search mode">
+              {(
+                [
+                  { id: "file", label: "File", title: "Search file names and paths" },
+                  { id: "content", label: "Content", title: "Search text file contents (FTS5)" },
+                  { id: "all", label: "All", title: "Search names and contents (case-wide)" },
+                ] as { id: SearchMode; label: string; title: string }[]
+              ).map((m) => (
+                <label key={m.id} className="radio-chk" title={m.title}>
+                  <input
+                    type="radio"
+                    name="search-mode"
+                    checked={searchMode === m.id}
+                    onChange={() => setSearchMode(m.id)}
+                  />
+                  {m.label}
+                </label>
+              ))}
+            </div>
+            <button
+              className="btn small rawscan-btn"
+              onClick={() => {
+                setQuery("");
+                setRawHit(null);
+                setPanel("grep");
+              }}
+              title="Raw scan: search raw volume bytes with Aho-Corasick (slack, deleted, binary)"
+            >
+              Raw scan
+            </button>
+          </div>
         </div>
-        <div className="spacer" />
-        <button
-          className={"btn " + (!grepMode && panel === "timeline" ? "btn-active" : "")}
-          onClick={() => {
-            setGrepMode(false);
-            setQuery("");
-            setPanel(panel === "timeline" ? "browse" : "timeline");
-          }}
-          title="Timeline semua file (mtime)"
-        >
-          Timeline
-        </button>
-        <button
-          className={"btn " + (!grepMode && panel === "tags" ? "btn-active" : "")}
-          onClick={() => {
-            setGrepMode(false);
-            setQuery("");
-            setPanel(panel === "tags" ? "browse" : "tags");
-          }}
-          title="Daftar tag bukti"
-        >
-          Tags
-        </button>
-        <button
-          className={"btn " + (!grepMode && panel === "triage" ? "btn-active" : "")}
-          onClick={() => {
-            setGrepMode(false);
-            setQuery("");
-            setPanel(panel === "triage" ? "browse" : "triage");
-          }}
-          title="Triage CTF: flag, nama mencurigakan, file terhapus"
-        >
-          Triage
-        </button>
-        <button
-          className={"btn " + (!grepMode && panel === "report" ? "btn-active" : "")}
-          onClick={() => {
-            setGrepMode(false);
-            setQuery("");
-            setPanel(panel === "report" ? "browse" : "report");
-          }}
-          title="Buat laporan case (Markdown/HTML/JSON)"
-        >
-          Report
-        </button>
-        <button
-          className={"btn " + (grepMode ? "btn-active" : "")}
-          onClick={() => setGrepMode((v) => !v)}
-          title="Cari byte mentah di seluruh image"
-        >
-          Grep
-        </button>
       </header>
 
       <div className="body">
-        <aside className="sidebar">
-          <div className="add-box">
-            <div className="side-title">TAMBAH DATA SOURCE</div>
-            <div className="path-pick-row">
+        {!sidebarHidden && (
+          <aside className="sidebar" id="sources-sidebar">
+            <button
+              className="sidebar-handle"
+              aria-label="Hide sources"
+              title="Hide sources (Ctrl/Cmd+B)"
+              aria-expanded={true}
+              aria-controls="sources-sidebar"
+              onClick={() => setSidebarHidden(true)}
+            >
+              &gt;
+            </button>
+            <div className="add-box">
+              <div className="side-title">ADD DATA SOURCE</div>
+              <div className="path-pick-row">
+                <input
+                  className="input"
+                  placeholder="/path/to/image.img"
+                  aria-label="Evidence path"
+                  value={addPath}
+                  onChange={(e) => setAddPath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addSource();
+                  }}
+                  disabled={adding}
+                />
+                <button
+                  className="btn browse-btn"
+                  onClick={() => setBrowseAddOpen(true)}
+                  title="Open the filesystem browse dialog"
+                  disabled={adding}
+                >
+                  Browse…
+                </button>
+              </div>
               <input
                 className="input"
-                placeholder="/path/ke/image.img"
-                value={addPath}
-                onChange={(e) => setAddPath(e.target.value)}
+                type="password"
+                placeholder="LUKS passphrase (optional)"
+                aria-label="LUKS passphrase"
+                value={addPass}
+                onChange={(e) => setAddPass(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void addSource();
                 }}
                 disabled={adding}
               />
-              <button
-                className="btn browse-btn"
-                onClick={() => setBrowseOpen(true)}
-                title="Buka dialog browse path file di filesystem"
-                disabled={adding}
-              >
-                Browse…
+              <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
+                {adding ? "Indexing…" : "Add & index"}
               </button>
             </div>
-            <input
-              className="input"
-              type="password"
-              placeholder="passphrase LUKS (opsional)"
-              value={addPass}
-              onChange={(e) => setAddPass(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void addSource();
-              }}
-              disabled={adding}
-            />
-            <button className="btn btn-primary wide" onClick={() => void addSource()} disabled={adding}>
-              {adding ? "Mengindeks…" : "Tambah & index"}
-            </button>
-          </div>
 
-          <div className="side-title sources-title">
-            <span>SOURCES</span>
-            <span className="sources-count">{st?.sources.length ?? 0}</span>
-          </div>
-          <div className="source-list">
-            {(st?.sources ?? []).map((s) => {
-              const v = s.volumes[0];
-              return (
+            <div className="side-title sources-title">
+              <span>SOURCES</span>
+              <span className="sources-count">{st?.sources.length ?? 0}</span>
+            </div>
+            <div className="source-list" data-scope="sources" onContextMenu={(e) => openMenu(e)}>
+              {(st?.sources ?? []).map((s) => {
+                const v = s.volumes[0];
+                return (
+                  <button
+                    key={s.id}
+                    className={"source" + (s.id === sourceId ? " active" : "")}
+                    onClick={() => pickSource(s.id)}
+                    title={s.path}
+                  >
+                    <div className="source-name">
+                      <span className="badge">{s.format}</span>
+                      {s.path.split("/").pop() || s.path}
+                    </div>
+                    <div className="source-meta">
+                      {s.state === "ready" && v
+                        ? `${v.fs_type}${v.label ? " · " + v.label : ""} · ${v.stats.total.toLocaleString()} entries`
+                        : s.state}
+                      {v?.luks_locked ? " · locked" : ""}
+                      {v && v.stats.deleted > 0 ? ` · ${v.stats.deleted} deleted` : ""}
+                    </div>
+                  </button>
+                );
+              })}
+              {(st?.sources ?? []).length === 0 && (
+                <div className="muted small pad-side">No sources yet.</div>
+              )}
+            </div>
+
+            <div
+              className={"analysis-dock" + (dockOpen ? "" : " collapsed")}
+              style={dockOpen ? { height: dockHeight } : undefined}
+            >
+              {dockOpen ? (
+                <>
+                  <div
+                    className="dock-resizer"
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label="Resize analysis dock"
+                    tabIndex={0}
+                    title="Drag to resize analysis dock · double-click to reset · arrow keys to adjust"
+                    onPointerDown={startDockDrag}
+                    onDoubleClick={() => setDockHeight(230)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setDockHeight((h) => Math.min(700, h + (e.shiftKey ? 64 : 16)));
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setDockHeight((h) => Math.max(110, h - (e.shiftKey ? 64 : 16)));
+                      }
+                    }}
+                  />
+                  <div className="dock-head">
+                    <span className="dock-title">ANALYSIS</span>
+                    <button
+                      className="dock-toggle"
+                      onClick={() => setDockOpen(false)}
+                      title="Collapse analysis dock"
+                      aria-label="Collapse analysis dock"
+                      aria-expanded={true}
+                    >
+                      ▾
+                    </button>
+                  </div>
+                  <div className="dock-body" data-scope="dock">
+                    <div className="dock-section-title">
+                      <span>Analyst notes</span>
+                      <span className="muted small">
+                        {dockNotes.length}
+                        {dockNotesQ.trim() ? " match" : ""}
+                      </span>
+                    </div>
+                    <input
+                      className="input dock-search"
+                      placeholder="Filter notes…"
+                      aria-label="Filter analyst notes"
+                      value={dockNotesQ}
+                      onChange={(e) => setDockNotesQ(e.target.value)}
+                    />
+                    <div className="dock-notes">
+                      {dockNotesLoading && dockNotes.length === 0 && (
+                        <div className="muted small pad">Loading notes…</div>
+                      )}
+                      {!dockNotesLoading && dockNotes.length === 0 && (
+                        <div className="muted small pad">
+                          {dockNotesQ.trim() ? "No notes match." : "No analyst notes yet. Add one from the preview inspector."}
+                        </div>
+                      )}
+                      {dockNotes.map((nt) => (
+                        <button
+                          key={nt.id}
+                          className="dock-note"
+                          onClick={() => openNote(nt)}
+                          title={nt.path ?? `node #${nt.node_id}`}
+                        >
+                          <span className="dock-note-path mono">{nt.path ?? `node #${nt.node_id}`}</span>
+                          <span className="dock-note-body">{nt.body}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="dock-section-title">
+                      <span>Case note</span>
+                      {caseNoteBusy && <span className="muted small">Saving…</span>}
+                    </div>
+                    <textarea
+                      className="input dock-case-note"
+                      rows={2}
+                      placeholder="General note for this case…"
+                      aria-label="Case note"
+                      value={caseNoteDraft}
+                      onChange={(e) => setCaseNoteDraft(e.target.value)}
+                    />
+                    <div className="dock-case-actions">
+                      <button
+                        className="btn small"
+                        onClick={() => void saveCaseNote()}
+                        disabled={caseNoteBusy || caseNoteDraft === caseNote}
+                      >
+                        Save note
+                      </button>
+                      {caseNoteDraft !== caseNote && <span className="muted small">unsaved</span>}
+                    </div>
+
+                    <div className="dock-section-title">
+                      <span>Artifacts</span>
+                    </div>
+                    <div className="dock-artifacts">
+                      <button
+                        className="dock-art-link"
+                        onClick={() => {
+                          setArtKind("email");
+                          setQuery("");
+                          setRawHit(null);
+                          setPanel("artifacts");
+                        }}
+                      >
+                        Email {artCounts.email !== null && <span className="count">{artCounts.email}</span>}
+                      </button>
+                      <button
+                        className="dock-art-link"
+                        onClick={() => {
+                          setArtKind("web");
+                          setQuery("");
+                          setRawHit(null);
+                          setPanel("artifacts");
+                        }}
+                      >
+                        Web {artCounts.web !== null && <span className="count">{artCounts.web}</span>}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
                 <button
-                  key={s.id}
-                  className={"source " + (s.id === sourceId ? "active" : "")}
-                  onClick={() => pickSource(s.id)}
-                  title={s.path}
+                  className="dock-head dock-collapsed-head"
+                  onClick={() => setDockOpen(true)}
+                  title="Expand analysis dock"
+                  aria-expanded={false}
                 >
-                  <div className="source-name">
-                    <span className="badge">{s.format}</span>
-                    {s.path.split("/").pop() || s.path}
-                  </div>
-                  <div className="source-meta">
-                    {s.state === "ready" && v
-                      ? `${v.fs_type}${v.label ? " · " + v.label : ""} · ${v.stats.total.toLocaleString()} entry`
-                      : s.state}
-                    {v?.luks_locked ? " · terkunci" : ""}
-                    {v && v.stats.deleted > 0 ? ` · ${v.stats.deleted} deleted` : ""}
-                  </div>
+                  <span className="dock-title">ANALYSIS</span>
+                  <span className="muted small">
+                    {dockNotes.length} note{dockNotes.length === 1 ? "" : "s"} ▸
+                  </span>
                 </button>
-              );
-            })}
-            {(st?.sources ?? []).length === 0 && (
-              <div className="muted small pad-side">Belum ada source.</div>
-            )}
-          </div>
-
-          <div className="side-foot">
-            <div className="muted small">forlite M3 · lokal 127.0.0.1</div>
-          </div>
-        </aside>
-
-        <main className="center">
-          <div className="pathbar">
-            <div className="pathbar-label" title={centerMode === "browse" ? src?.path ?? "" : viewLabel}>
-              {viewLabel}
+              )}
             </div>
-            <div className="spacer" />
-            <input
-              className="input search"
-              placeholder={contentSearch ? "cari isi file (FTS5)…" : "cari nama file…"}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                if (e.target.value) setGrepMode(false);
-              }}
-            />
-            <label className="chk" title="Cari isi teks file (indeks FTS5)">
-              <input
-                type="checkbox"
-                checked={contentSearch}
-                onChange={(e) => setContentSearch(e.target.checked)}
-              />
-              isi
-            </label>
-            <label className="chk" title="Cari di semua source">
-              <input type="checkbox" checked={searchAll} onChange={(e) => setSearchAll(e.target.checked)} />
-              semua
-            </label>
-          </div>
 
-          {centerMode === "grep" && (
-            <div className="grepbar">
-              <input
-                className="input"
-                placeholder="pola literal, mis. password"
-                value={grepPattern}
-                onChange={(e) => setGrepPattern(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void runGrep();
-                }}
-                autoFocus
-              />
-              <label className="chk">
-                <input type="checkbox" checked={grepCtf} onChange={(e) => setGrepCtf(e.target.checked)} />
-                pola CTF
-              </label>
-              <label className="chk">
-                <input type="checkbox" checked={grepAll} onChange={(e) => setGrepAll(e.target.checked)} />
-                semua source
-              </label>
-              <button className="btn btn-primary" onClick={() => void runGrep()} disabled={grepBusy}>
-                {grepBusy ? "Scanning…" : "Scan image"}
+            <div className="side-foot">
+              <div className="muted small">Forlite · local 127.0.0.1</div>
+              <button className="btn small close-case-btn" onClick={() => void closeCase()} title="Close this case and return to the case landing page">
+                Close case
               </button>
             </div>
-          )}
+          </aside>
+        )}
+        {sidebarHidden && (
+          <button
+            className="sidebar-handle collapsed"
+            aria-label="Show sources"
+            title="Show sources (Ctrl/Cmd+B)"
+            aria-expanded={false}
+            aria-controls="sources-sidebar"
+            onClick={() => setSidebarHidden(false)}
+          >
+            &lt;
+          </button>
+        )}
 
-          {volume?.luks && (volume.luks_locked || !volume.key_in_memory) && (
-            <div className="unlock-box">
-              <div>
-                <b>
-                  LUKS{volume.luks.version} · {volume.luks.cipher}-{volume.luks.mode}
-                </b>
-                {volume.luks_locked
-                  ? " — volume terkunci. Masukkan passphrase untuk membuka & mengindeks isinya."
-                  : " — volume sudah terbuka di DB, tapi kuncinya tidak ada di memori server. Masukkan passphrase untuk membaca."}
-              </div>
-              <div className="unlock-row">
+        <div className="area" ref={areaRef}>
+          <main className="center">
+            {centerMode === "grep" && (
+              <div className="grepbar">
                 <input
                   className="input"
-                  type="password"
-                  placeholder="passphrase LUKS"
-                  value={unlockPass}
-                  onChange={(e) => setUnlockPass(e.target.value)}
+                  placeholder="literal pattern, e.g. password"
+                  aria-label="Grep pattern"
+                  value={grepPattern}
+                  onChange={(e) => setGrepPattern(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void unlockVolume(volume.id);
+                    if (e.key === "Enter") void runGrep();
                   }}
+                  autoFocus
                 />
-                <button
-                  className="btn btn-primary"
-                  onClick={() => void unlockVolume(volume.id)}
-                  disabled={unlocking || !unlockPass}
-                >
-                  {unlocking ? "Membuka…" : volume.luks_locked ? "Buka & index" : "Muat kunci"}
+                <label className="chk" title="Include built-in CTF flag patterns">
+                  <input type="checkbox" checked={grepCtf} onChange={(e) => setGrepCtf(e.target.checked)} />
+                  CTF patterns
+                </label>
+                <label className="chk" title="Scan all sources">
+                  <input type="checkbox" checked={grepAll} onChange={(e) => setGrepAll(e.target.checked)} />
+                  all sources
+                </label>
+                <button className="btn btn-primary" onClick={() => void runGrep()} disabled={grepBusy}>
+                  {grepBusy ? "Scanning…" : "Scan image"}
+                </button>
+                <GrepSummary res={grepRes} />
+              </div>
+            )}
+
+            {showUnlock && volume && (
+              <div className="unlock-box">
+                <div>
+                  <b>
+                    LUKS{volume.luks!.version} · {volume.luks!.cipher}-{volume.luks!.mode}
+                  </b>
+                  {volume.luks_locked
+                    ? " — locked volume. Enter the passphrase to unlock and index its contents."
+                    : " — volume already unlocked in the database, but its key is not in server memory. Enter the passphrase to read it."}
+                </div>
+                <div className="unlock-row">
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="LUKS passphrase"
+                    aria-label="LUKS passphrase"
+                    value={unlockPass}
+                    onChange={(e) => setUnlockPass(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void unlockVolume(volume.id);
+                    }}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => void unlockVolume(volume.id)}
+                    disabled={unlocking || !unlockPass}
+                  >
+                    {unlocking ? "Unlocking…" : volume.luks_locked ? "Unlock & index" : "Load key"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {centerMode === "grep" ? (
+              <GrepView
+                res={grepRes}
+                busy={grepBusy}
+                openMenu={openMenu}
+                onHit={(s, h) =>
+                  setRawHit({
+                    source_id: s.source_id ?? 0,
+                    offset: h.offset,
+                    pattern_text: h.pattern_text,
+                    context: h.context,
+                    work_path: s.work_path,
+                  })
+                }
+              />
+            ) : centerMode === "overview" ? (
+              <OverviewView
+                data={overview}
+                loading={overviewLoading}
+                error={overviewErr}
+                onOpen={openEntry}
+                onGoto={(p) => {
+                  setQuery("");
+                  setRawHit(null);
+                  setPanel(p);
+                }}
+                openMenu={openMenu}
+              />
+            ) : centerMode === "timeline" ? (
+              <TimelineView events={timeline} onOpen={openEntry} seeInMain={seeInMain} openMenu={openMenu} />
+            ) : centerMode === "artifacts" ? (
+              <ArtifactsView
+                key={artKind}
+                initialKind={artKind}
+                onOpen={openEntry}
+                seeInMain={seeInMain}
+                openMenu={openMenu}
+                onError={(msg) => setErr(msg)}
+              />
+            ) : centerMode === "tags" ? (
+              <TagsView tags={tagsList} onOpen={openEntry} seeInMain={seeInMain} openMenu={openMenu} />
+            ) : centerMode === "triage" ? (
+              <TriageView
+                res={triageRes}
+                busy={triageBusy}
+                quick={triageQuick}
+                setQuick={setTriageQuick}
+                all={triageAll}
+                setAll={setTriageAll}
+                onRun={() => void runTriage()}
+                onOpen={openEntry}
+                seeInMain={seeInMain}
+                openMenu={openMenu}
+              />
+            ) : centerMode === "report" ? (
+              <ReportView
+                sourceId={sourceId}
+                onOpen={openEntry}
+                openMenu={openMenu}
+              />
+            ) : centerMode === "search" ? (
+              <SearchView
+                results={searchRes}
+                mode={searchMode}
+                onOpen={openEntry}
+                seeInMain={seeInMain}
+                openMenu={openMenu}
+              />
+            ) : !volume ? (
+              <div className="empty">
+                <h2>No evidence yet</h2>
+                <p>
+                  Pick an image file with the Browse button on the left, or add another data source to this case.
+                  It is indexed immediately — no host step.
+                </p>
+                <button className="btn btn-primary" onClick={() => setBrowseAddOpen(true)}>
+                  Browse file…
                 </button>
               </div>
-            </div>
+            ) : (
+              <TreeView
+                key={volume.id}
+                roots={tree?.roots ?? null}
+                total={tree?.total ?? 0}
+                loading={treeLoading}
+                collapsed={collapsed}
+                onToggle={(id) =>
+                  setCollapsed((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  })
+                }
+                onExpandAll={() => setCollapsed(new Set())}
+                onCollapseAll={() => setCollapsed(new Set(tree?.dirIds ?? []))}
+                onExpandIds={(ids) =>
+                  setCollapsed((prev) => {
+                    if (!ids.some((id) => prev.has(id))) return prev;
+                    const next = new Set(prev);
+                    for (const id of ids) next.delete(id);
+                    return next;
+                  })
+                }
+                selectedId={selected?.node.id}
+                onOpenFile={openTreeFile}
+                revealId={revealId}
+                revealSeq={revealSeq}
+                openMenu={openMenu}
+                onDownload={(n, isDir) => {
+                  if (!volume) return;
+                  setExportReq({ node: n, volumeId: volume.id });
+                  setDestOpen(true);
+                  if (isDir && n.path === "/") {
+                    setExportReq({ node: { ...n, name: n.name || "volume" }, volumeId: volume.id });
+                  }
+                }}
+                onCopyPath={(n) => void copyToClipboard(n.path)}
+              />
+            )}
+          </main>
+
+          {showRight && !overlay && (
+            <div
+              className="splitter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize preview pane"
+              aria-valuenow={Math.round(effPreviewW)}
+              aria-valuemin={PREVIEW_MIN}
+              aria-valuemax={Math.round(maxPreview)}
+              tabIndex={0}
+              title="Drag to resize preview · double-click to reset · arrow keys to adjust"
+              onPointerDown={startDrag}
+              onDoubleClick={() => setPreviewWidth(defaultPreviewWidth())}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  setPreviewWidth(Math.min(Math.max(effPreviewW + (e.shiftKey ? 64 : 16), PREVIEW_MIN), maxPreview));
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  setPreviewWidth(Math.min(Math.max(effPreviewW - (e.shiftKey ? 64 : 16), PREVIEW_MIN), maxPreview));
+                }
+              }}
+            />
           )}
 
-          {centerMode === "grep" ? (
-            <GrepView res={grepRes} busy={grepBusy} onClose={() => setGrepMode(false)} />
-          ) : centerMode === "timeline" ? (
-            <TimelineView
-              events={timeline}
-              onOpen={(ev) =>
-                openEntry(
-                  {
-                    id: ev.node_id,
-                    inode: ev.inode,
-                    name: ev.name,
-                    path: ev.path,
-                    kind: ev.kind,
-                    size: ev.size,
-                    mode: ev.mode,
-                    uid: ev.uid,
-                    gid: ev.gid,
-                    mtime: ev.mtime,
-                    deleted: ev.deleted,
-                    volume_id: ev.volume_id,
-                    source_id: ev.source_id,
-                  },
-                  ev.volume_id,
-                  ev.source_id
+          {showRight && (
+            <aside
+              className={"preview" + (overlay ? " overlay" : "")}
+              style={{ width: overlay ? PREVIEW_MIN : effPreviewW }}
+              aria-label="File preview"
+            >
+              {rawHit ? (
+                <RawHitPreview
+                  key={`${rawHit.source_id}:${rawHit.offset}`}
+                  hit={rawHit}
+                  onClose={() => setRawHit(null)}
+                  openMenu={openMenu}
+                />
+              ) : (
+                selected && (
+                  <Preview
+                    key={`${selected.volumeId}:${selected.node.path}`}
+                    sel={selected}
+                    content={content}
+                    onAddTag={addTag}
+                    onRemoveTag={removeTag}
+                    onClose={() => setPreviewOpen(false)}
+                    openMenu={openMenu}
+                    onError={(msg) => setErr(msg)}
+                    onNotesChanged={bumpNotes}
+                  />
                 )
-              }
-            />
-          ) : centerMode === "tags" ? (
-            <TagsView
-              tags={tagsList}
-              onOpen={(t) =>
-                openEntry(
-                  {
-                    id: t.node_id,
-                    inode: 0,
-                    name: t.name ?? t.path ?? "",
-                    path: t.path ?? "/",
-                    kind: 1,
-                    size: 0,
-                    mode: 0,
-                    uid: 0,
-                    gid: 0,
-                    mtime: 0,
-                    deleted: !!t.deleted,
-                    volume_id: t.volume_id,
-                    source_id: t.source_id,
-                  },
-                  t.volume_id ?? 0,
-                  t.source_id
-                )
-              }
-            />
-          ) : centerMode === "triage" ? (
-            <TriageView
-              res={triageRes}
-              busy={triageBusy}
-              quick={triageQuick}
-              setQuick={setTriageQuick}
-              all={triageAll}
-              setAll={setTriageAll}
-              onRun={() => void runTriage()}
-              onOpenFinding={openFinding}
-            />
-          ) : centerMode === "report" ? (
-            <ReportView
-              format={reportFormat}
-              setFormat={setReportFormat}
-              quick={reportQuick}
-              setQuick={setReportQuick}
-              all={reportAll}
-              setAll={setReportAll}
-              preview={reportPreview}
-              busy={reportBusy}
-              onRun={() => void runReport()}
-              onDownload={downloadReport}
-            />
-          ) : centerMode === "search" ? (
-            <SearchView results={searchRes} onOpen={(n) => openEntry(n, n.volume_id ?? volume?.id ?? 0, n.source_id)} />
-          ) : !volume ? (
-            <div className="empty">
-              <h2>Belum ada evidence</h2>
-              <p>Pilih file image lewat tombol Browse di kiri atas. Langsung diindeks, tanpa langkah host.</p>
-              <button className="btn btn-primary" onClick={() => setBrowseOpen(true)}>
-                Browse file…
-              </button>
-            </div>
-          ) : (
-            <TreeView
-              key={volume.id}
-              roots={tree?.roots ?? null}
-              total={tree?.total ?? 0}
-              loading={treeLoading}
-              collapsed={collapsed}
-              onToggle={(id) =>
-                setCollapsed((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-              onExpandAll={() => setCollapsed(new Set())}
-              onCollapseAll={() => setCollapsed(new Set(tree?.dirIds ?? []))}
-              onExpandIds={(ids) =>
-                setCollapsed((prev) => {
-                  if (!ids.some((id) => prev.has(id))) return prev;
-                  const next = new Set(prev);
-                  for (const id of ids) next.delete(id);
-                  return next;
-                })
-              }
-              selectedId={selected?.node.id}
-              onOpenFile={openTreeFile}
-              revealId={revealId}
-              revealSeq={revealSeq}
-            />
+              )}
+            </aside>
           )}
-        </main>
-
-        <aside className="preview">
-          {selected ? (
-            <Preview
-              key={selected.node.id}
-              sel={selected}
-              content={content}
-              view={view}
-              setView={setView}
-              onAddTag={addTag}
-              onRemoveTag={removeTag}
-            />
-          ) : (
-            <div className="preview-empty">
-              <div className="muted">Pilih file untuk melihat isinya.</div>
-            </div>
-          )}
-        </aside>
+        </div>
       </div>
 
-      {browseOpen && (
+      {browseAddOpen && (
         <BrowseDialog
           initialPath={addPath.trim()}
-          onClose={() => setBrowseOpen(false)}
+          onClose={() => setBrowseAddOpen(false)}
           onPick={(p) => {
             setAddPath(p);
-            setBrowseOpen(false);
+            setBrowseAddOpen(false);
           }}
         />
       )}
 
+      {destOpen && exportReq && (
+        <BrowseDialog
+          mode="folder"
+          title={`Save "${exportReq.node.name}" to folder`}
+          initialPath={exportLastDir || addPath.trim()}
+          onClose={() => {
+            setDestOpen(false);
+            setExportReq(null);
+          }}
+          onPick={(dest) => {
+            const req = exportReq;
+            setDestOpen(false);
+            setExportReq(null);
+            setExportLastDir(dest);
+            void doExport(req.node, req.volumeId, dest, false);
+          }}
+        />
+      )}
+
+      {menu && (
+        <div
+          className="ctx-menu"
+          role="menu"
+          style={{ left: menu.x, top: menu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {menu.items.map((it, i) =>
+            it.separator ? (
+              <div key={`sep-${i}`} className="ctx-sep" />
+            ) : (
+              <button
+                key={`${it.label}-${i}`}
+                role="menuitem"
+                className="ctx-item"
+                disabled={it.disabled}
+                title={it.title}
+                onClick={() => {
+                  setMenu(null);
+                  it.onClick?.();
+                }}
+              >
+                {it.label}
+              </button>
+            )
+          )}
+        </div>
+      )}
+
       {err && (
-        <div className="toast" onClick={() => setErr(null)} title="klik untuk menutup">
+        <div className="toast" role="alert" onClick={() => setErr(null)} title="Click to dismiss">
           {err}
         </div>
       )}
-    </div>
-  );
-}
-
-function SearchView({ results, onOpen }: { results: Node[] | null; onOpen: (n: Node) => void }) {
-  if (results === null) return <div className="muted pad">Mencari…</div>;
-  if (results.length === 0) return <div className="muted pad">Tidak ada nama/path yang cocok.</div>;
-  return (
-    <div className="tablewrap">
-      <div className="result-head">{results.length} hasil</div>
-      <table className="tbl">
-        <colgroup>
-          <col />
-          <col className="col-size" />
-          <col className="col-src" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Path</th>
-            <th className="num">Ukuran</th>
-            <th>Source</th>
-          </tr>
-        </thead>
-        <tbody>
-          {results.map((n) => (
-            <tr key={`${n.source_id}-${n.id}`} className={"row" + (n.deleted ? " deleted" : "")} onClick={() => onOpen(n)}>
-              <td className="namecell">
-                <div className="name-line">
-                  {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                  <span className="path-text" title={n.path}>{n.path}</span>
-                  {n.deleted && <span className="tag-del">deleted</span>}
-                </div>
-                {n.snippet && <div className="snippet">{n.snippet}</div>}
-              </td>
-              <td className="num">{n.kind === KIND_DIR ? "—" : fmtSize(n.size)}</td>
-              <td className="mono">#{n.source_id}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function TimelineView({ events, onOpen }: { events: TimelineEvent[] | null; onOpen: (ev: TimelineEvent) => void }) {
-  if (events === null) return <div className="muted pad">Memuat timeline…</div>;
-  if (events.length === 0)
-    return <div className="muted pad">Belum ada file dengan mtime (atau semua terhapus/di luar rentang).</div>;
-  return (
-    <div className="tablewrap">
-      <div className="result-head">{events.length} kejadian (mtime terbaru dulu)</div>
-      <table className="tbl timeline-tbl">
-        <colgroup>
-          <col className="col-time" />
-          <col />
-          <col className="col-size" />
-          <col className="col-src" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Waktu</th>
-            <th>Nama / Path</th>
-            <th className="num">Ukuran</th>
-            <th>Source</th>
-          </tr>
-        </thead>
-        <tbody>
-          {events.map((ev) => (
-            <tr
-              key={`${ev.volume_id}-${ev.node_id}`}
-              className={"row" + (ev.deleted ? " deleted" : "")}
-              onClick={() => onOpen(ev)}
-            >
-              <td className="mono nowrap tl-time">{fmtTime(ev.mtime)}</td>
-              <td className="namecell">
-                <div className="name-line">
-                  {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                  <span className="path-text" title={ev.path}>
-                    {ev.path}
-                  </span>
-                  {ev.deleted && <span className="tag-del">deleted</span>}
-                </div>
-              </td>
-              <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
-              <td className="mono">#{ev.source_id}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function TagsView({ tags, onOpen }: { tags: Tag[] | null; onOpen: (t: Tag) => void }) {
-  if (tags === null) return <div className="muted pad">Memuat tag…</div>;
-  if (tags.length === 0)
-    return <div className="muted pad">Belum ada tag. Beri tag dari panel preview file.</div>;
-  return (
-    <div className="tablewrap">
-      <div className="result-head">{tags.length} tag</div>
-      <table className="tbl">
-        <colgroup>
-          <col className="col-tag" />
-          <col />
-          <col className="col-src" />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Label</th>
-            <th>Path</th>
-            <th>Source</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tags.map((t) => (
-            <tr
-              key={t.id}
-              className={"row" + (t.deleted ? " deleted" : "")}
-              onClick={() => onOpen(t)}
-            >
-              <td>
-                <span className="chip">{t.label}</span>
-              </td>
-              <td className="namecell">
-                <div className="name-line">
-                  <FileIcon />
-                  <span className="path-text" title={t.path}>{t.path}</span>
-                  {t.deleted && <span className="tag-del">deleted</span>}
-                </div>
-              </td>
-              <td className="mono">#{t.source_id}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function GrepView({ res, busy, onClose }: { res: GrepResult | null; busy: boolean; onClose: () => void }) {
-  if (busy) return <div className="muted pad">Scanning byte mentah… (paralel di semua core)</div>;
-  if (!res) return <div className="muted pad">Masukkan pola lalu klik “Scan image”.</div>;
-  return (
-    <div className="grep-results">
-      {res.sources.map((s, i) => (
-        <div key={i} className="grep-src">
-          <div className="grep-head">
-            <span className="mono">{s.work_path}</span>
-            <span className="muted small">
-              {fmtSize(s.bytes)} · {s.elapsed_ms} ms · {s.mb_per_s.toFixed(0)} MB/s · {s.hits.length} hit
-              {s.truncated ? " (dipotong)" : ""}
-            </span>
-          </div>
-          {s.hits.length === 0 && <div className="muted pad small">(tidak ada match)</div>}
-          {s.hits.map((h, j) => (
-            <div key={j} className="hit">
-              <span className="hit-off">0x{h.offset.toString(16)}</span>
-              <span className="hit-pat">{h.pattern_text}</span>
-              <code className="hit-ctx">{h.context}</code>
-            </div>
-          ))}
-        </div>
-      ))}
-      <button className="btn small" onClick={onClose}>
-        tutup hasil
-      </button>
-    </div>
-  );
-}
-
-function flagLocationText(f: FlagFinding): string {
-  return f.locations
-    .map((l) => {
-      const bits: string[] = [l.kind];
-      if (l.path) bits.push(`src${f.source_id}:${l.path}${l.deleted ? " [deleted]" : ""}`);
-      if (l.offset !== undefined) bits.push(`offset=0x${l.offset.toString(16)}`);
-      if (l.in_file_offset !== undefined) bits.push(`file_offset=0x${l.in_file_offset.toString(16)}`);
-      return bits.join(" ");
-    })
-    .join("; ");
-}
-
-function TriageView({
-  res,
-  busy,
-  quick,
-  setQuick,
-  all,
-  setAll,
-  onRun,
-  onOpenFinding,
-}: {
-  res: TriageReport | null;
-  busy: boolean;
-  quick: boolean;
-  setQuick: (v: boolean) => void;
-  all: boolean;
-  setAll: (v: boolean) => void;
-  onRun: () => void;
-  onOpenFinding: (
-    source_id: number,
-    volume_id: number,
-    path: string,
-    node_id: number | undefined,
-    deleted: boolean
-  ) => void;
-}) {
-  const openFlag = (f: FlagFinding) => {
-    const loc = f.locations.find((l) => l.path) ?? (f.path ? undefined : undefined);
-    const path = f.path ?? loc?.path;
-    const node_id = f.node_id ?? loc?.node_id;
-    if (path) onOpenFinding(f.source_id, f.volume_id, path, node_id, f.deleted);
-  };
-  const openName = (n: NameFinding) => onOpenFinding(n.source_id, n.volume_id, n.path, n.node_id, n.deleted);
-  const openDeleted = (d: DeletedFinding) => onOpenFinding(d.source_id, d.volume_id, d.path, d.node_id, true);
-  return (
-    <div className="triage-wrap">
-      <div className="triage-toolbar">
-        <label className="chk" title="Scan byte logical volume (termasuk slack/LUKS/VDI/VMDK/LVM)">
-          <input type="checkbox" checked={!quick} onChange={(e) => setQuick(!e.target.checked)} />
-          scan byte volume
-        </label>
-        <label className="chk" title="Cari di semua source">
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          semua source
-        </label>
-        <div className="spacer" />
-        <button className="btn btn-primary" onClick={onRun} disabled={busy}>
-          {busy ? "Triage…" : "Jalankan triage"}
-        </button>
-      </div>
-      {!res ? (
-        <div className="muted pad">Klik “Jalankan triage” untuk mencari flag, nama mencurigakan, dan file terhapus.</div>
-      ) : (
-        <div className="triage-body">
-          <div className="triage-stats muted small">
-            {res.stats.volumes_scanned} volume dipindai · {res.stats.volumes_skipped} dilewati · {res.stats.files_scanned} file (
-            {fmtSize(res.stats.bytes_file_scanned)}) · {fmtSize(res.stats.bytes_raw_scanned)} byte volume · {res.stats.elapsed_ms} ms
-            {res.quick ? " · quick" : ""}
-          </div>
-          {res.notes.length > 0 && (
-            <div className="triage-notes">
-              {res.notes.map((n, i) => (
-                <div key={i} className="note">
-                  {n}
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="triage-sec">
-            <h3>Flag ({res.flags.length})</h3>
-            {res.flags.length === 0 && <div className="muted small pad">(tidak ada flag ditemukan)</div>}
-            {res.flags.map((f, i) => (
-              <div
-                key={`${f.value}-${i}`}
-                className={"triage-row" + (f.path ? " clickable" : "")}
-                onClick={() => openFlag(f)}
-                title={f.path ? "klik untuk membuka file" : ""}
-              >
-                <code className="flag-val">{f.value}</code>
-                <span className="muted small">{flagLocationText(f)}</span>
-              </div>
-            ))}
-          </div>
-          <div className="triage-sec">
-            <h3>Temuan lain ({res.suspicious.length})</h3>
-            {res.suspicious.length === 0 && <div className="muted small pad">(tidak ada nama mencurigakan)</div>}
-            {res.suspicious.map((n, i) => (
-              <div key={`${n.node_id}-${i}`} className="triage-row clickable" onClick={() => openName(n)} title="klik untuk membuka file">
-                <span className="reason-chip">{n.reason}</span>
-                <span className="mono small">
-                  src{n.source_id}:{n.path}
-                </span>
-                {n.deleted && <span className="tag-del">deleted</span>}
-                <span className="muted small">{fmtSize(n.size)}</span>
-              </div>
-            ))}
-          </div>
-          <div className="triage-sec">
-            <h3>File terhapus ({res.deleted.length})</h3>
-            {res.deleted.length === 0 && <div className="muted small pad">(tidak ada file terhapus)</div>}
-            {res.deleted.map((d, i) => (
-              <div key={`${d.node_id}-${i}`} className="triage-row clickable" onClick={() => openDeleted(d)} title="klik untuk membuka file">
-                <span className="mono small">
-                  src{d.source_id}:{d.path}
-                </span>
-                <span className="muted small">
-                  {fmtSize(d.size)} · {fmtTime(d.mtime)}
-                </span>
-              </div>
-            ))}
-          </div>
+      {exportMsg && (
+        <div
+          className="toast info"
+          role="status"
+          onClick={() => setExportMsg(null)}
+          title="Click to dismiss"
+        >
+          {exportMsg}
         </div>
       )}
     </div>
   );
-}
-
-function ReportView({
-  format,
-  setFormat,
-  quick,
-  setQuick,
-  all,
-  setAll,
-  preview,
-  busy,
-  onRun,
-  onDownload,
-}: {
-  format: "md" | "html" | "json";
-  setFormat: (v: "md" | "html" | "json") => void;
-  quick: boolean;
-  setQuick: (v: boolean) => void;
-  all: boolean;
-  setAll: (v: boolean) => void;
-  preview: string | null;
-  busy: boolean;
-  onRun: () => void;
-  onDownload: () => void;
-}) {
-  return (
-    <div className="report-wrap">
-      <div className="triage-toolbar">
-        <select className="input" value={format} onChange={(e) => setFormat(e.target.value as "md" | "html" | "json")}>
-          <option value="html">HTML</option>
-          <option value="md">Markdown</option>
-          <option value="json">JSON</option>
-        </select>
-        <label className="chk" title="Triage cepat tanpa scan byte volume">
-          <input type="checkbox" checked={quick} onChange={(e) => setQuick(e.target.checked)} />
-          triage cepat
-        </label>
-        <label className="chk" title="Sertakan semua source">
-          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          semua source
-        </label>
-        <div className="spacer" />
-        <button className="btn btn-primary" onClick={onRun} disabled={busy}>
-          {busy ? "Membuat…" : "Buat laporan"}
-        </button>
-        <button className="btn" onClick={onDownload} disabled={preview === null}>
-          Unduh
-        </button>
-      </div>
-      {preview === null ? (
-        <div className="muted pad">Pilih format lalu klik “Buat laporan”. Laporan memuat ringkasan source/volume, tag, timeline, dan triage.</div>
-      ) : format === "html" ? (
-        <iframe className="report-frame" title="Laporan" sandbox="" srcDoc={preview} />
-      ) : (
-        <pre className="report-pre">{preview}</pre>
-      )}
-    </div>
-  );
-}
-
-function flattenTree(roots: TreeNode[], collapsed: Set<number>): FlatRow[] {
-  const out: FlatRow[] = [];
-  const stack: { t: TreeNode; depth: number }[] = [];
-  for (let i = roots.length - 1; i >= 0; i--) stack.push({ t: roots[i], depth: 0 });
-  while (stack.length) {
-    const cur = stack.pop()!;
-    const hasChildren = cur.t.children.length > 0;
-    const open = hasChildren && !collapsed.has(cur.t.node.id);
-    out.push({ t: cur.t, depth: cur.depth, hasChildren, open });
-    if (open) {
-      for (let i = cur.t.children.length - 1; i >= 0; i--) {
-        stack.push({ t: cur.t.children[i], depth: cur.depth + 1 });
-      }
-    }
-  }
-  return out;
 }
 
 function TreeView({
@@ -1309,6 +1557,9 @@ function TreeView({
   onOpenFile,
   revealId,
   revealSeq,
+  openMenu,
+  onDownload,
+  onCopyPath,
 }: {
   roots: TreeNode[] | null;
   total: number;
@@ -1322,6 +1573,9 @@ function TreeView({
   onOpenFile: (n: Node) => void;
   revealId: number | null;
   revealSeq: number;
+  openMenu: OpenMenu;
+  onDownload: (n: Node, isDir: boolean) => void;
+  onCopyPath: (n: Node) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -1341,8 +1595,8 @@ function TreeView({
     return () => ro.disconnect();
   }, [roots === null]);
 
-  // Saat reveal dari search/timeline/triage: buka hanya leluhur target,
-  // lalu gulir baris target ke tengah tanpa mengganggu collapse lain.
+  // On reveal from "See in Main": expand only the target's ancestors, then
+  // scroll the target row to the center without disturbing other folders.
   useEffect(() => {
     if (!revealId || !roots || revealSeq === lastReveal.current) return;
     lastReveal.current = revealSeq;
@@ -1373,8 +1627,8 @@ function TreeView({
     requestAnimationFrame(() => requestAnimationFrame(scrollNow));
   }, [revealId, revealSeq, roots, onExpandIds]);
 
-  if (loading) return <div className="muted pad">Memuat pohon direktori…</div>;
-  if (!roots) return <div className="muted pad">Belum ada volume yang bisa dibaca.</div>;
+  if (loading) return <div className="muted pad">Loading directory tree…</div>;
+  if (!roots) return <div className="muted pad">No readable volumes yet.</div>;
 
   const start = Math.max(0, Math.floor(scrollTop / TREE_ROW_H) - 10);
   const end = Math.min(rows.length, start + Math.ceil(viewport / TREE_ROW_H) + 24);
@@ -1383,27 +1637,38 @@ function TreeView({
   return (
     <div className="tree-wrap">
       <div className="tree-toolbar">
-        <span className="tree-count">{total.toLocaleString()} entri</span>
+        <span className="tree-count">{total.toLocaleString()} entries</span>
         <div className="spacer" />
-        <button className="btn small" onClick={onExpandAll} title="Buka semua folder">
-          Buka semua
+        <button className="btn small" onClick={onExpandAll} title="Expand all folders">
+          Expand all
         </button>
-        <button className="btn small" onClick={onCollapseAll} title="Tutup semua folder">
-          Tutup semua
+        <button className="btn small" onClick={onCollapseAll} title="Collapse all folders">
+          Collapse all
         </button>
       </div>
       <div
         className="tree-scroll"
+        data-scope="tree"
+        onContextMenu={(e) => openMenu(e)}
         ref={scrollerRef}
         onScroll={(e) => setScrollTop((e.target as HTMLDivElement).scrollTop)}
       >
+        <div className="tree-head" role="row">
+          <span className="tree-head-name">Name</span>
+          <span className="tree-head-size">Size</span>
+          <span className="tree-head-mtime">Modified</span>
+        </div>
         {rows.length === 0 ? (
-          <div className="muted pad">(volume kosong)</div>
+          <div className="muted pad">(empty volume)</div>
         ) : (
           <div className="tree-virtual" style={{ height: rows.length * TREE_ROW_H }}>
             {slice.map((r, i) => {
               const n = r.t.node;
               const isDir = n.kind === KIND_DIR;
+              const extra: MenuItem[] = [
+                { label: "Copy path", onClick: () => onCopyPath(n) },
+                { label: isDir ? "Download folder" : "Download file", onClick: () => onDownload(n, isDir) },
+              ];
               return (
                 <div
                   key={n.id}
@@ -1425,358 +1690,38 @@ function TreeView({
                       onOpenFile(n);
                     }
                   }}
+                  onContextMenu={(e) =>
+                    openMenu(e, {
+                      copyText: n.path,
+                      extra,
+                    })
+                  }
                 >
                   <span
                     className={
                       "tree-chev" + (r.open ? " open" : "") + (r.hasChildren ? "" : " invisible")
                     }
+                    aria-hidden="true"
                     onClick={(e) => {
                       if (!r.hasChildren) return;
                       e.stopPropagation();
                       onToggle(n.id);
                     }}
                   >
-                    ▸
+                    <ChevronIcon />
                   </span>
                   {isDir ? <FolderIcon /> : <FileIcon />}
-                  <span className="tree-name">{n.name}</span>
-                  {n.deleted && <span className="tag-del">deleted</span>}
-                  {!isDir && <span className="tree-size">{fmtSize(n.size)}</span>}
+                  <span className="tree-name">
+                    <span className="tree-label">{n.name}</span>
+                    {n.deleted && <span className="tag-del">deleted</span>}
+                  </span>
+                  <span className="tree-size">{isDir ? "—" : fmtSize(n.size)}</span>
+                  <span className="tree-mtime" title={fmtTimeFull(n.mtime)}>
+                    {fmtTime(n.mtime)}
+                  </span>
                 </div>
               );
             })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function BrowseDialog({
-  initialPath,
-  onClose,
-  onPick,
-}: {
-  initialPath: string;
-  onClose: () => void;
-  onPick: (p: string) => void;
-}) {
-  const [data, setData] = useState<BrowseResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [pathInput, setPathInput] = useState(initialPath);
-  const [filter, setFilter] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
-  const [picked, setPicked] = useState<BrowseEntry | null>(null);
-  const req = useRef(0);
-
-  const load = useCallback(async (p: string) => {
-    const id = ++req.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const r = await api<BrowseResult>(`/api/browse?path=${encodeURIComponent(p)}`);
-      if (id !== req.current) return;
-      setData(r);
-      setPathInput(r.path);
-      setPicked(null);
-      setFilter("");
-    } catch (e) {
-      if (id === req.current) setError(String(e).replace(/^Error:\s*/, ""));
-    } finally {
-      if (id === req.current) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load(initialPath);
-  }, [initialPath, load]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const entries = useMemo(() => {
-    if (!data) return [];
-    const q = filter.trim().toLowerCase();
-    return data.entries.filter((e) => {
-      if (e.hidden && !showHidden) return false;
-      if (q && !e.name.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [data, filter, showHidden]);
-
-  return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="modal browse-modal" role="dialog" aria-modal="true" aria-label="Pilih file evidence">
-        <div className="modal-head">
-          <h3>Pilih file atau folder evidence</h3>
-          <div className="spacer" />
-          <button className="btn small" onClick={onClose}>
-            tutup
-          </button>
-        </div>
-        <div className="browse-pathrow">
-          <button
-            className="btn small"
-            disabled={!data?.parent}
-            onClick={() => data?.parent && void load(data.parent)}
-            title="Naik satu folder"
-          >
-            ↑
-          </button>
-          <input
-            className="input"
-            value={pathInput}
-            onChange={(e) => setPathInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void load(pathInput);
-            }}
-            placeholder="/path/ke/folder-atau-image"
-            spellCheck={false}
-          />
-          <button className="btn" onClick={() => void load(pathInput)} disabled={loading}>
-            Buka
-          </button>
-        </div>
-        {error && <div className="browse-err">{error}</div>}
-        <div className="browse-body">
-          <div className="browse-side">
-            <div className="browse-side-title">LOKASI CEPAT</div>
-            {(data?.shortcuts ?? []).map((sc) => (
-              <button
-                key={sc.path}
-                className="browse-sc"
-                title={sc.path}
-                onClick={() => void load(sc.path)}
-              >
-                {sc.name}
-              </button>
-            ))}
-          </div>
-          <div className="browse-main">
-            <div className="browse-tools">
-              <input
-                className="input"
-                placeholder="filter nama di folder ini…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                autoFocus
-              />
-              <label className="chk">
-                <input
-                  type="checkbox"
-                  checked={showHidden}
-                  onChange={(e) => setShowHidden(e.target.checked)}
-                />
-                hidden
-              </label>
-            </div>
-            <div className="browse-list">
-              {loading && <div className="muted pad">Membaca folder…</div>}
-              {!loading &&
-                entries.map((e) => (
-                  <div
-                    key={e.path}
-                    className={
-                      "browse-row" +
-                      (e.is_dir ? " dir" : "") +
-                      (picked?.path === e.path ? " selected" : "") +
-                      (e.hidden ? " hidden-row" : "")
-                    }
-                    title={e.path}
-                    onClick={() => {
-                      if (e.is_dir) void load(e.path);
-                      else setPicked(e);
-                    }}
-                    onDoubleClick={() => {
-                      if (!e.is_dir) onPick(e.path);
-                    }}
-                  >
-                    {e.is_dir ? <FolderIcon /> : <FileIcon />}
-                    <span className="bname">
-                      {e.name}
-                      {e.symlink && <span className="bmuted"> · link</span>}
-                    </span>
-                    {e.is_image && <span className="btag">image</span>}
-                    {!e.is_dir && <span className="bsize">{fmtSize(e.size)}</span>}
-                  </div>
-                ))}
-              {!loading && entries.length === 0 && (
-                <div className="muted pad">
-                  {data && data.entries.length > 0 ? "(tidak ada yang cocok dengan filter)" : "(folder kosong)"}
-                </div>
-              )}
-              {data?.truncated && (
-                <div className="muted pad small">Terlalu banyak entri; daftar dipotong 5000 item.</div>
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="browse-foot">
-          <div className="browse-chosen" title={picked?.path ?? data?.path ?? ""}>
-            {picked ? picked.path : data ? `Folder: ${data.path}` : ""}
-          </div>
-          <button
-            className="btn"
-            disabled={!data}
-            onClick={() => data && onPick(data.path)}
-            title="Pakai folder yang sedang dibuka"
-          >
-            Pilih folder ini
-          </button>
-          <button
-            className="btn btn-primary"
-            disabled={!picked}
-            onClick={() => picked && onPick(picked.path)}
-            title="Pakai file yang dipilih (atau klik ganda file)"
-          >
-            Pilih file
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Preview({
-  sel,
-  content,
-  view,
-  setView,
-  onAddTag,
-  onRemoveTag,
-}: {
-  sel: { node: Node; volumeId: number };
-  content: Content | null;
-  view: "text" | "hex";
-  setView: (v: "text" | "hex") => void;
-  onAddTag: (nodeId: number, label: string) => void;
-  onRemoveTag: (tagId: number) => void;
-}) {
-  const n = content?.node ?? sel.node;
-  const [tagInput, setTagInput] = useState("");
-  const tags = content?.tags ?? [];
-
-  const bytes = useMemo(() => (content ? b64ToBytes(content.data_base64) : null), [content]);
-
-  const text = useMemo(() => {
-    if (!bytes) return "";
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  }, [bytes]);
-
-  const hexRows = useMemo(() => {
-    if (!bytes) return [];
-    const limit = Math.min(bytes.length, 16 * 1024);
-    const rows: { off: string; hex: string; ascii: string }[] = [];
-    for (let o = 0; o < limit; o += 16) {
-      const chunk = bytes.subarray(o, Math.min(o + 16, limit));
-      let hex = "";
-      let ascii = "";
-      for (let i = 0; i < 16; i++) {
-        hex += i < chunk.length ? chunk[i].toString(16).padStart(2, "0") + " " : "   ";
-        if (i === 7) hex += " ";
-        const c = i < chunk.length ? chunk[i] : 0;
-        ascii += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : ".";
-      }
-      rows.push({ off: o.toString(16).padStart(8, "0"), hex, ascii });
-    }
-    return rows;
-  }, [bytes]);
-
-  return (
-    <div className="pv">
-      <div className="pv-head">
-        <div className="pv-name">
-          {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-          <span title={n.path}>{n.name}</span>
-        </div>
-        <div className="pv-path mono">{n.path}</div>
-      </div>
-      <div className="pv-meta">
-        <div>
-          <label>Ukuran</label>
-          <span>{fmtSize(n.size)}</span>
-        </div>
-        <div>
-          <label>Mode</label>
-          <span className="mono">{modeString(n.kind, n.mode)}</span>
-        </div>
-        <div>
-          <label>Owner</label>
-          <span className="mono">
-            {n.uid}:{n.gid}
-          </span>
-        </div>
-        <div>
-          <label>Diubah</label>
-          <span className="mono">{fmtTime(n.mtime)}</span>
-        </div>
-        <div>
-          <label>Inode</label>
-          <span className="mono">{n.inode}</span>
-        </div>
-        <div>
-          <label>Status</label>
-          <span>{n.deleted ? "deleted" : "allocated"}</span>
-        </div>
-      </div>
-
-      <div className="tags-row">
-        <span className="muted small">Tag:</span>
-        {tags.map((t) => (
-          <span key={t.id} className="chip">
-            {t.label}
-            <button className="chip-x" onClick={() => onRemoveTag(t.id)} title="hapus tag">
-              ×
-            </button>
-          </span>
-        ))}
-        <input
-          className="tag-input"
-          placeholder="+ tag (Enter)"
-          value={tagInput}
-          onChange={(e) => setTagInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && tagInput.trim()) {
-              onAddTag(n.id, tagInput.trim());
-              setTagInput("");
-            }
-          }}
-        />
-      </div>
-
-      <div className="tabs">
-        <button className={"tab " + (view === "text" ? "active" : "")} onClick={() => setView("text")}>
-          Text
-        </button>
-        <button className={"tab " + (view === "hex" ? "active" : "")} onClick={() => setView("hex")}>
-          Hex
-        </button>
-        {content && content.truncated && <span className="muted small">preview dipotong</span>}
-      </div>
-
-      <div className="pv-body">
-        {!content && <div className="muted pad">Memuat…</div>}
-        {content && view === "text" && <pre className="textview">{text}</pre>}
-        {content && view === "hex" && (
-          <div className="hexview">
-            {hexRows.map((r) => (
-              <div key={r.off} className="hexrow">
-                <span className="hexoff">{r.off}</span>
-                <span className="hexbytes">{r.hex}</span>
-                <span className="hexascii">{r.ascii}</span>
-              </div>
-            ))}
           </div>
         )}
       </div>

@@ -2,8 +2,11 @@
 *.db
 *.db-wal
 *.db-shm
+.freebuff
 web/node_modules
 web/dist
 *.cache/
 web/*.tsbuildinfo
 logs/
+note.txt
+

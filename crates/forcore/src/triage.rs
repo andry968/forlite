@@ -22,6 +22,9 @@ use crate::view::View;
 pub const MAX_FLAGS: usize = 500;
 pub const MAX_SUSPICIOUS: usize = 500;
 pub const MAX_DELETED: usize = 500;
+pub const MAX_MISMATCH: usize = 500;
+pub const MAX_ENCRYPTED: usize = 500;
+pub const MAX_INTERESTING: usize = 500;
 pub const MAX_FLAG_LOCATIONS: usize = 16;
 /// Batas head file yang dipindai untuk flag (byte).
 pub const MAX_SCAN_FILE: usize = 8 * 1024 * 1024;
@@ -39,6 +42,8 @@ pub struct TriageOpts {
     pub passphrase: Option<String>,
     /// Kunci LUKS yang sudah di-unlock (hanya di memori).
     pub keys: HashMap<i64, Arc<CryptCtx>>,
+    /// Override rules interesting-file (None = rules bawaan).
+    pub rules: Option<Vec<crate::forensics::InterestingRule>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -105,6 +110,36 @@ pub struct NameFinding {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MismatchFinding {
+    pub path: String,
+    pub name: String,
+    pub node_id: i64,
+    pub source_id: i64,
+    pub volume_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_label: Option<String>,
+    pub deleted: bool,
+    pub size: i64,
+    pub file_type: String,
+    pub mime: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EncryptedFinding {
+    pub path: String,
+    pub name: String,
+    pub node_id: i64,
+    pub source_id: i64,
+    pub volume_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_label: Option<String>,
+    pub deleted: bool,
+    pub size: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeletedFinding {
     pub path: String,
     pub name: String,
@@ -126,6 +161,12 @@ pub struct TriageReport {
     pub source_id: Option<i64>,
     pub flags: Vec<FlagFinding>,
     pub suspicious: Vec<NameFinding>,
+    #[serde(default)]
+    pub mismatch: Vec<MismatchFinding>,
+    #[serde(default)]
+    pub encrypted: Vec<EncryptedFinding>,
+    #[serde(default)]
+    pub interesting: Vec<NameFinding>,
     pub deleted: Vec<DeletedFinding>,
     pub notes: Vec<String>,
     pub stats: TriageStats,
@@ -341,6 +382,7 @@ fn add_file_flags(
 }
 
 /// Baca head file dari satu volume logical (plain atau terdekripsi LUKS).
+#[allow(clippy::too_many_arguments)]
 fn scan_files_view(
     col: &mut FlagCollector,
     stats: &mut TriageStats,
@@ -349,6 +391,8 @@ fn scan_files_view(
     view: &View<'_>,
     nodes: &[NodeRec],
     notes: &mut Vec<String>,
+    mismatch: &mut Vec<MismatchFinding>,
+    encrypted: &mut Vec<EncryptedFinding>,
 ) {
     let candidates: Vec<&NodeRec> = nodes
         .iter()
@@ -369,7 +413,7 @@ fn scan_files_view(
                 }
             }
             Err(e) => notes.push(format!(
-                "volume #{} ({}): gagal membuka ext: {e:#}",
+                "volume #{} ({}): failed to open ext: {e:#}",
                 vol.id, vol.fs_type
             )),
         },
@@ -384,7 +428,7 @@ fn scan_files_view(
                     }
                 }
                 Err(e) => notes.push(format!(
-                    "volume #{} (squashfs): gagal membaca file: {e:#}",
+                    "volume #{} (squashfs): failed to read file: {e:#}",
                     vol.id
                 )),
             }
@@ -400,31 +444,80 @@ fn scan_files_view(
                     }
                 }
                 Err(e) => notes.push(format!(
-                    "volume #{} (cpio): gagal membaca file: {e:#}",
+                    "volume #{} (cpio): failed to read file: {e:#}",
                     vol.id
                 )),
             }
         }
-        "ntfs" | "fat" => {
-            if vol.luks_meta().is_some() {
-                notes.push(format!(
-                    "volume #{} ({}): fs {} di dalam LUKS belum didukung TSK (scan byte tetap jalan)",
-                    vol.id, vol.fs_type, vol.fs_type
-                ));
-            } else {
-                for n in &candidates {
-                    let max = (n.size as usize).min(MAX_SCAN_FILE).max(1);
-                    if let Ok(data) =
-                        ops::icat_head(src.work(), vol.offset as u64 / 512, n.inode, max)
-                    {
-                        contents.insert(n.id, data);
+        "ntfs" | "fat" | "exfat" => {
+            let native: Result<HashMap<i64, Vec<u8>>> = match vol.fs_type.as_str() {
+                "ntfs" => crate::ntfs::Ntfs::open(view.clone())
+                    .map(|fs| {
+                        let mut map = HashMap::new();
+                        for n in &candidates {
+                            let max = (n.size.max(0) as usize).min(MAX_SCAN_FILE).max(1);
+                            if let Ok(data) = fs.read_file(n.inode, max) {
+                                map.insert(n.id, data);
+                            }
+                        }
+                        map
+                    })
+                    .map_err(anyhow::Error::from),
+                "fat" => crate::fat::Fat::open(view.clone())
+                    .map(|fs| {
+                        let mut map = HashMap::new();
+                        for n in &candidates {
+                            let max = (n.size.max(0) as usize).min(MAX_SCAN_FILE).max(1);
+                            if let Ok(data) = fs.read_file(n.inode, n.size.max(0) as u64, max) {
+                                map.insert(n.id, data);
+                            }
+                        }
+                        map
+                    })
+                    .map_err(anyhow::Error::from),
+                _ => crate::exfat::Exfat::open(view.clone())
+                    .map(|fs| {
+                        let mut map = HashMap::new();
+                        for n in &candidates {
+                            let max = (n.size.max(0) as usize).min(MAX_SCAN_FILE).max(1);
+                            if let Ok(data) = fs.read_file(n.inode, n.size.max(0) as u64, max) {
+                                map.insert(n.id, data);
+                            }
+                        }
+                        map
+                    })
+                    .map_err(anyhow::Error::from),
+            };
+            match native {
+                Ok(map) => {
+                    contents = map;
+                }
+                Err(e) => {
+                    notes.push(format!(
+                        "volume #{} ({}): native reader failed: {e:#}",
+                        vol.id, vol.fs_type
+                    ));
+                    if vol.luks_meta().is_some() {
+                        notes.push(format!(
+                            "volume #{} ({}): fs {} inside LUKS is not supported by TSK (raw byte scan still runs)",
+                            vol.id, vol.fs_type, vol.fs_type
+                        ));
+                    } else {
+                        for n in &candidates {
+                            let max = (n.size as usize).min(MAX_SCAN_FILE).max(1);
+                            if let Ok(data) =
+                                ops::icat_head(src.work(), vol.offset as u64 / 512, n.inode, max)
+                            {
+                                contents.insert(n.id, data);
+                            }
+                        }
                     }
                 }
             }
         }
         other => {
             notes.push(format!(
-                "volume #{}: fs `{other}` belum didukung untuk scan isi file (scan byte tetap jalan)",
+                "volume #{}: fs `{other}` is not supported for file content scan (raw byte scan still runs)",
                 vol.id
             ));
         }
@@ -440,6 +533,40 @@ fn scan_files_view(
         stats.files_scanned += 1;
         stats.bytes_file_scanned += data.len() as u64;
         add_file_flags(col, src, vol, Some(n), "content", data);
+        let head = &data[..data.len().min(64 * 1024)];
+        let ti = crate::inspect::detect_type(&n.name, head);
+        if let Some(reason) = crate::forensics::mismatch(&n.name, &ti) {
+            if mismatch.len() < MAX_MISMATCH {
+                mismatch.push(MismatchFinding {
+                    path: n.path.clone(),
+                    name: n.name.clone(),
+                    node_id: n.id,
+                    source_id: src.id,
+                    volume_id: vol.id,
+                    volume_label: vol_label(vol),
+                    deleted: n.deleted,
+                    size: n.size,
+                    file_type: ti.file_type.clone(),
+                    mime: ti.mime.clone(),
+                    reason,
+                });
+            }
+        }
+        if let Some(reason) = crate::forensics::detect_encryption(&n.name, head) {
+            if encrypted.len() < MAX_ENCRYPTED {
+                encrypted.push(EncryptedFinding {
+                    path: n.path.clone(),
+                    name: n.name.clone(),
+                    node_id: n.id,
+                    source_id: src.id,
+                    volume_id: vol.id,
+                    volume_label: vol_label(vol),
+                    deleted: n.deleted,
+                    size: n.size,
+                    reason,
+                });
+            }
+        }
     }
 }
 
@@ -471,7 +598,7 @@ fn scan_raw_view(
                 Ok(n) => got += n,
                 Err(e) => {
                     notes.push(format!(
-                        "volume #{}: scan byte gagal di offset {}: {e}",
+                        "volume #{}: byte scan failed at offset {}: {e}",
                         vol.id,
                         pos + got as u64
                     ));
@@ -511,9 +638,16 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
     let t0 = Instant::now();
     let mut col = FlagCollector::new();
     let mut suspicious: Vec<NameFinding> = Vec::new();
+    let mut mismatch: Vec<MismatchFinding> = Vec::new();
+    let mut encrypted: Vec<EncryptedFinding> = Vec::new();
+    let mut interesting: Vec<NameFinding> = Vec::new();
     let mut deleted: Vec<DeletedFinding> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut stats = TriageStats::default();
+    let rules = opts
+        .rules
+        .clone()
+        .unwrap_or_else(crate::forensics::builtin_rules);
 
     let sources = db.sources()?;
     for src in sources {
@@ -527,7 +661,7 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
             Ok(i) => i,
             Err(e) => {
                 notes.push(format!(
-                    "source #{}: gagal membuka {}: {e:#}",
+                    "source #{}: failed to open {}: {e:#}",
                     src.id, src.path
                 ));
                 for _ in &vols {
@@ -575,13 +709,30 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
                             inode: n.inode,
                         });
                     }
+                    if interesting.len() < MAX_INTERESTING {
+                        if let Some(reason) =
+                            crate::forensics::interesting_match(&n.name, &n.path, &rules)
+                        {
+                            interesting.push(NameFinding {
+                                path: n.path.clone(),
+                                name: n.name.clone(),
+                                node_id: n.id,
+                                source_id: src.id,
+                                volume_id: vol.id,
+                                volume_label: label.clone(),
+                                deleted: n.deleted,
+                                size: n.size,
+                                reason,
+                            });
+                        }
+                    }
                 }
             }
 
             // Volume LUKS terkunci tidak punya node; lewati dengan catatan.
             if vol.fs_type == "luks" {
                 notes.push(format!(
-                    "source #{} volume #{}: LUKS terkunci, dilewati (jalankan unlock dengan passphrase)",
+                    "source #{} volume #{}: LUKS locked, skipped (run unlock with a passphrase)",
                     src.id, vol.id
                 ));
                 stats.volumes_skipped += 1;
@@ -597,7 +748,7 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
                         Ok(u) => Some(u.ctx),
                         Err(e) => {
                             notes.push(format!(
-                                "source #{} volume #{}: gagal unlock LUKS: {e:#}",
+                                "source #{} volume #{}: LUKS unlock failed: {e:#}",
                                 src.id, vol.id
                             ));
                             None
@@ -611,7 +762,7 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
             };
             if vol.luks_meta().is_some() && key.is_none() {
                 notes.push(format!(
-                    "source #{} volume #{}: LUKS terkunci, dilewati (perlu unlock/passphrase)",
+                    "source #{} volume #{}: LUKS locked, skipped (unlock/passphrase required)",
                     src.id, vol.id
                 ));
                 stats.volumes_skipped += 1;
@@ -621,7 +772,7 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
                 Ok(v) => v,
                 Err(e) => {
                     notes.push(format!(
-                        "source #{} volume #{}: gagal menyiapkan view: {e:#}",
+                        "source #{} volume #{}: failed to prepare view: {e:#}",
                         src.id, vol.id
                     ));
                     stats.volumes_skipped += 1;
@@ -629,7 +780,17 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
                 }
             };
 
-            scan_files_view(&mut col, &mut stats, &src, vol, &view, &nodes, &mut notes);
+            scan_files_view(
+                &mut col,
+                &mut stats,
+                &src,
+                vol,
+                &view,
+                &nodes,
+                &mut notes,
+                &mut mismatch,
+                &mut encrypted,
+            );
             if !opts.quick {
                 scan_raw_view(&mut col, &mut stats, &src, vol, &view, &mut notes);
             }
@@ -648,6 +809,15 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
     suspicious.sort_by(|a, b| {
         (a.source_id, a.volume_id, &a.path).cmp(&(b.source_id, b.volume_id, &b.path))
     });
+    interesting.sort_by(|a, b| {
+        (a.source_id, a.volume_id, &a.path).cmp(&(b.source_id, b.volume_id, &b.path))
+    });
+    mismatch.sort_by(|a, b| {
+        (a.source_id, a.volume_id, &a.path).cmp(&(b.source_id, b.volume_id, &b.path))
+    });
+    encrypted.sort_by(|a, b| {
+        (a.source_id, a.volume_id, &a.path).cmp(&(b.source_id, b.volume_id, &b.path))
+    });
     deleted.sort_by(|a, b| {
         (a.source_id, a.volume_id, &a.path).cmp(&(b.source_id, b.volume_id, &b.path))
     });
@@ -659,6 +829,9 @@ pub fn run(db: &Db, opts: &TriageOpts) -> Result<TriageReport> {
         source_id: opts.source_id,
         flags: col.flags,
         suspicious,
+        mismatch,
+        encrypted,
+        interesting,
         deleted,
         notes,
         stats,

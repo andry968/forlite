@@ -13,14 +13,14 @@ use forcore::{fsprobe, ops, report, triage};
 #[command(
     name = "forlite",
     version,
-    about = "Autopsy-replacement ringan: buka evidence, langsung lihat isinya."
+    about = "Lightweight Autopsy replacement: open evidence and inspect its contents immediately."
 )]
 struct Cli {
-    /// Path file case (.db). Default: ~/.local/share/forlite/case.db
+    /// Case file path (.db). Default: ~/.local/share/forlite/case.db
     #[arg(long, global = true, env = "FORLITE_CASE")]
     case: Option<PathBuf>,
 
-    /// Passphrase LUKS (hanya di memori; tidak pernah ditulis ke DB/log).
+    /// LUKS passphrase (kept in memory only; never written to DB/log).
     #[arg(
         long,
         global = true,
@@ -35,14 +35,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Tambah data source (image) ke case dan index filesystem-nya.
+    /// Add a data source (image) to the case and index its filesystem.
     Add {
         image: PathBuf,
-        /// Deteksi saja, jangan index.
+        /// Detect only, do not index.
         #[arg(long)]
         no_index: bool,
     },
-    /// Lihat isi satu direktori.
+    /// List the contents of one directory.
     Ls {
         #[arg(long)]
         source: Option<i64>,
@@ -50,11 +50,11 @@ enum Cmd {
         path: String,
         #[arg(long, default_value_t = 200)]
         limit: usize,
-        /// Tampilkan hanya file yang sudah dihapus.
+        /// Show only deleted files.
         #[arg(long)]
         deleted: bool,
     },
-    /// Cetak isi file dari dalam image.
+    /// Print a file's contents from inside the image.
     Cat {
         path: String,
         #[arg(long)]
@@ -62,7 +62,7 @@ enum Cmd {
         #[arg(long, default_value_t = 8192)]
         limit: usize,
     },
-    /// Cari nama/path file (substring).
+    /// Search file names/paths (substring).
     Find {
         needle: String,
         #[arg(long)]
@@ -72,7 +72,7 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
-    /// Scan byte mentah di seluruh image (native, paralel).
+    /// Scan raw bytes across the image (native, parallel).
     Grep {
         patterns: Vec<String>,
         #[arg(long)]
@@ -83,11 +83,11 @@ enum Cmd {
         threads: usize,
         #[arg(long, default_value_t = 100)]
         max: usize,
-        /// Tambahkan pola khas CTF: flag{, CTF{, HTB{, picoCTF{
+        /// Add typical CTF patterns: flag{, CTF{, HTB{, picoCTF{
         #[arg(long)]
         ctf: bool,
     },
-    /// Cari isi file lewat indeks teks FTS5 (lintas source).
+    /// Search file contents via the FTS5 text index (across sources).
     Search {
         query: String,
         #[arg(long)]
@@ -95,26 +95,26 @@ enum Cmd {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
-    /// Timeline file berdasarkan mtime.
+    /// File timeline by mtime.
     Timeline {
-        /// Awal waktu: unix detik atau YYYY-MM-DD [HH:MM:SS] (UTC).
+        /// Start time: unix seconds or YYYY-MM-DD [HH:MM:SS] (UTC).
         #[arg(long)]
         from: Option<String>,
-        /// Akhir waktu: unix detik atau YYYY-MM-DD [HH:MM:SS] (UTC).
+        /// End time: unix seconds or YYYY-MM-DD [HH:MM:SS] (UTC).
         #[arg(long)]
         to: Option<String>,
         #[arg(long)]
         source: Option<i64>,
-        /// Sertakan direktori.
+        /// Include directories.
         #[arg(long)]
         dirs: bool,
-        /// Sertakan file terhapus.
+        /// Include deleted files.
         #[arg(long)]
         deleted: bool,
         #[arg(long, default_value_t = 200)]
         limit: usize,
     },
-    /// Beri tag pada file (atau hapus dengan --remove).
+    /// Tag a file (or remove the tag with --remove).
     Tag {
         path: String,
         label: String,
@@ -123,42 +123,55 @@ enum Cmd {
         #[arg(long)]
         remove: bool,
     },
-    /// Daftar tag (opsional filter label).
+    /// List tags (optional label filter).
     Tags { label: Option<String> },
-    /// Buka volume LUKS dengan passphrase lalu index ulang isinya.
+    /// Unlock LUKS volumes with a passphrase and re-index their contents.
     Unlock {
-        /// ID volume LUKS (default: semua volume LUKS terkunci, opsional filter source).
+        /// LUKS volume ID (default: all locked LUKS volumes, optional source filter).
         #[arg(long)]
         volume: Option<i64>,
         #[arg(long)]
         source: Option<i64>,
     },
-    /// Triage CTF: cari flag di isi file, nama, file terhapus, dan byte volume.
+    /// CTF triage: find flags in file contents, names, deleted files, and volume bytes.
     Triage {
         #[arg(long)]
         source: Option<i64>,
-        /// Lewati scan byte logical volume (hanya file/nama).
+        /// Skip the logical volume byte scan (files/names only).
         #[arg(long)]
         quick: bool,
-        /// Keluarkan JSON mentah.
+        /// Output raw JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Buat laporan case (Markdown/HTML/JSON) berisi ringkasan + triage.
+    /// Build a case report (Markdown/HTML/JSON) with summary + triage.
     Report {
-        /// Format: md (default), html, atau json.
+        /// Format: md (default), html, or json.
         #[arg(long, default_value = "md")]
         format: String,
-        /// Tulis ke file (default: stdout).
+        /// Write to a file (default: stdout).
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
         source: Option<i64>,
-        /// Triage cepat (tanpa scan byte volume).
+        /// Quick triage (no volume byte scan).
         #[arg(long)]
         quick: bool,
     },
-    /// Ringkasan case: source, volume, jumlah entry.
+    /// Carve files (jpg/png/pdf/zip) from raw image bytes by signature.
+    Carve {
+        image: PathBuf,
+        /// Output directory for carved files.
+        #[arg(long)]
+        out: PathBuf,
+        /// Maximum number of files to carve.
+        #[arg(long, default_value_t = 5000)]
+        max_files: usize,
+        /// Maximum size of one carved file in bytes.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        max_size: usize,
+    },
+    /// Case summary: sources, volumes, entry counts.
     Info,
 }
 
@@ -250,6 +263,12 @@ fn main() -> Result<()> {
             &format,
             out.as_deref(),
         ),
+        Cmd::Carve {
+            image,
+            out,
+            max_files,
+            max_size,
+        } => cmd_carve(&image, &out, max_files, max_size),
         Cmd::Info => cmd_info(&db, &case),
     }
 }
@@ -279,24 +298,24 @@ fn cmd_add(
     }
     if !s.unlocked.is_empty() {
         println!(
-            "{} volume LUKS terbuka (kunci hanya di memori; sertakan --passphrase untuk perintah berikutnya)",
+            "{} LUKS volume(s) unlocked (key in memory only; pass --passphrase to later commands)",
             s.unlocked.len()
         );
     }
-    println!("selesai. case: {}", case.display());
+    println!("done. case: {}", case.display());
     Ok(())
 }
 
 fn pick_source(db: &Db, source: Option<i64>) -> Result<(SourceRec, Vec<VolumeRec>)> {
     let sources = db.sources()?;
     if sources.is_empty() {
-        bail!("case masih kosong. Jalankan `forlite add <image>` dulu.");
+        bail!("case is empty. Run `forlite add <image>` first.");
     }
     let src = match source {
         Some(id) => sources
             .into_iter()
             .find(|s| s.id == id)
-            .with_context(|| format!("source #{id} tidak ada"))?,
+            .with_context(|| format!("source #{id} does not exist"))?,
         None => {
             if sources.len() > 1 {
                 let list: Vec<String> = sources
@@ -304,7 +323,7 @@ fn pick_source(db: &Db, source: Option<i64>) -> Result<(SourceRec, Vec<VolumeRec
                     .map(|s| format!("  #{} {}", s.id, s.path))
                     .collect();
                 bail!(
-                    "case punya {} source, pilih dengan --source <id>:\n{}",
+                    "case has {} sources, choose one with --source <id>:\n{}",
                     sources.len(),
                     list.join("\n")
                 );
@@ -322,11 +341,11 @@ fn first_indexed_volume(vols: &[VolumeRec]) -> Result<&VolumeRec> {
             fsprobe::FsKind::Unknown.as_str() != v.fs_type
                 && matches!(
                     v.fs_type.as_str(),
-                    "ext" | "ntfs" | "fat" | "squashfs" | "cpio"
+                    "ext" | "ntfs" | "fat" | "exfat" | "squashfs" | "cpio"
                 )
         })
         .or_else(|| vols.first())
-        .context("source tidak punya volume")
+        .context("source has no volumes")
 }
 
 fn mode_string(kind: u8, mode: u32) -> String {
@@ -383,7 +402,7 @@ fn human_size(n: i64) -> String {
 
 fn print_nodes(nodes: &[NodeRec]) {
     if nodes.is_empty() {
-        println!("(kosong)");
+        println!("(empty)");
         return;
     }
     for n in nodes {
@@ -424,9 +443,9 @@ fn cmd_cat(
     let vol = first_indexed_volume(&vols)?;
     let node = db
         .find_path(vol.id, path)?
-        .with_context(|| format!("path {path} tidak ada di volume ini"))?;
+        .with_context(|| format!("path {path} does not exist in this volume"))?;
     if node.kind == KIND_DIR {
-        bail!("{path} adalah direktori");
+        bail!("{path} is a directory");
     }
 
     let out = ops::read_node_head_key(&src, vol, &node, limit, keys.get(&vol.id))?;
@@ -440,7 +459,7 @@ fn cmd_cat(
     );
     print!("{}", String::from_utf8_lossy(&out[..n]));
     if (node.size as usize) > n {
-        println!("\n... [dipotong di {n} byte]");
+        println!("\n... [truncated at {n} bytes]");
     }
     Ok(())
 }
@@ -449,7 +468,7 @@ fn cmd_search(db: &Db, source: Option<i64>, query: &str, limit: usize) -> Result
     let q = forcore::db::fts_query(query);
     let sources = db.sources()?;
     if sources.is_empty() {
-        bail!("case masih kosong");
+        bail!("case is empty");
     }
     let targets: Vec<SourceRec> = match source {
         Some(id) => sources.into_iter().filter(|s| s.id == id).collect(),
@@ -476,7 +495,7 @@ fn cmd_search(db: &Db, source: Option<i64>, query: &str, limit: usize) -> Result
         }
     }
     if total == 0 {
-        println!("(tidak ada match isi)");
+        println!("(no content matches)");
     }
     Ok(())
 }
@@ -493,19 +512,19 @@ fn parse_time(s: &str) -> Result<i64> {
     };
     let dp: Vec<&str> = date.split('-').collect();
     if dp.len() != 3 {
-        bail!("format waktu tidak dikenal: {s}");
+        bail!("unknown time format: {s}");
     }
     let y: i64 = dp[0].parse()?;
     let m: i64 = dp[1].parse()?;
     let d: i64 = dp[2].parse()?;
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        bail!("tanggal tidak valid: {s}");
+        bail!("invalid date: {s}");
     }
     let tp: Vec<&str> = time.split(':').collect();
     let (hh, mm, ss) = match tp.as_slice() {
         [h, m, s] => (h.parse::<i64>()?, m.parse::<i64>()?, s.parse::<i64>()?),
         [h, m] => (h.parse::<i64>()?, m.parse::<i64>()?, 0),
-        _ => bail!("format jam tidak dikenal: {s}"),
+        _ => bail!("unknown time-of-day format: {s}"),
     };
     // days_from_civil (Howard Hinnant)
     let y2 = if m <= 2 { y - 1 } else { y };
@@ -571,7 +590,7 @@ fn cmd_timeline(
     };
     let sources = db.sources()?;
     if sources.is_empty() {
-        bail!("case masih kosong");
+        bail!("case is empty");
     }
     let targets: Vec<SourceRec> = match source {
         Some(id) => sources.into_iter().filter(|s| s.id == id).collect(),
@@ -601,30 +620,30 @@ fn cmd_timeline(
         }
     }
     if printed == 0 {
-        println!("(tidak ada entri pada rentang waktu itu)");
+        println!("(no entries in that time range)");
     }
     Ok(())
 }
 
 fn cmd_tag(db: &Db, source: Option<i64>, path: &str, label: &str, remove: bool) -> Result<()> {
     if label.trim().is_empty() {
-        bail!("label tag tidak boleh kosong");
+        bail!("tag label must not be empty");
     }
     let (_src, vols) = pick_source(db, source)?;
     let vol = first_indexed_volume(&vols)?;
     let node = db
         .find_path(vol.id, path)?
-        .with_context(|| format!("path {path} tidak ada di volume ini"))?;
+        .with_context(|| format!("path {path} does not exist in this volume"))?;
     if remove {
         let n = db.remove_tag(node.id, label)?;
         if n == 0 {
-            println!("tag `{}` tidak ada di {}", label, node.path);
+            println!("tag `{}` not present on {}", label, node.path);
         } else {
-            println!("tag `{}` dihapus dari {}", label, node.path);
+            println!("tag `{}` removed from {}", label, node.path);
         }
     } else {
         db.add_tag(node.id, label)?;
-        println!("tag `{}` ditambahkan ke {}", label.trim(), node.path);
+        println!("tag `{}` added to {}", label.trim(), node.path);
     }
     Ok(())
 }
@@ -635,7 +654,7 @@ fn cmd_tags(db: &Db, label: Option<&str>) -> Result<()> {
         None => db.all_tags()?,
     };
     if tags.is_empty() {
-        println!("(belum ada tag)");
+        println!("(no tags yet)");
         return Ok(());
     }
     for t in tags {
@@ -651,7 +670,7 @@ fn cmd_tags(db: &Db, label: Option<&str>) -> Result<()> {
 fn cmd_find(db: &Db, source: Option<i64>, all: bool, needle: &str, limit: usize) -> Result<()> {
     let sources = db.sources()?;
     if sources.is_empty() {
-        bail!("case masih kosong");
+        bail!("case is empty");
     }
     let targets: Vec<SourceRec> = if all {
         sources
@@ -688,13 +707,13 @@ fn cmd_grep(
         );
     }
     if patterns.is_empty() {
-        bail!("beri minimal satu pola, atau pakai --ctf");
+        bail!("give at least one pattern, or use --ctf");
     }
     let pats: Vec<Vec<u8>> = patterns.iter().map(|p| p.as_bytes().to_vec()).collect();
 
     let sources = db.sources()?;
     if sources.is_empty() {
-        bail!("case masih kosong");
+        bail!("case is empty");
     }
     let targets: Vec<SourceRec> = if all {
         sources
@@ -730,10 +749,10 @@ fn cmd_grep(
             );
         }
         if r.hits.is_empty() {
-            println!("  (tidak ada match)");
+            println!("  (no match)");
         }
         if r.truncated {
-            println!("  ... [hasil dipotong, naikkan --max]");
+            println!("  ... [results truncated, raise --max]");
         }
     }
     Ok(())
@@ -743,7 +762,7 @@ fn cmd_info(db: &Db, case: &Path) -> Result<()> {
     let sources = db.sources()?;
     println!("case: {}", case.display());
     if sources.is_empty() {
-        println!("(belum ada source)");
+        println!("(no sources yet)");
         return Ok(());
     }
     for s in sources {
@@ -764,9 +783,9 @@ fn cmd_info(db: &Db, case: &Path) -> Result<()> {
                     m.cipher,
                     m.mode,
                     if v.fs_type == "luks" {
-                        "terkunci"
+                        "locked"
                     } else {
-                        "terbuka"
+                        "unlocked"
                     }
                 ),
                 None => String::new(),
@@ -800,12 +819,12 @@ fn cmd_unlock(
 ) -> Result<()> {
     let pass = passphrase
         .filter(|p| !p.is_empty())
-        .context("passphrase wajib: pakai --passphrase atau env FORLITE_PASSPHRASE")?;
+        .context("passphrase required: use --passphrase or the FORLITE_PASSPHRASE env var")?;
     let mut targets: Vec<VolumeRec> = Vec::new();
     if let Some(vid) = volume {
         let v = db
             .volume_by_id(vid)?
-            .with_context(|| format!("volume #{vid} tidak ada"))?;
+            .with_context(|| format!("volume #{vid} does not exist"))?;
         targets.push(v);
     } else {
         for s in db.sources()? {
@@ -822,7 +841,7 @@ fn cmd_unlock(
         }
     }
     if targets.is_empty() {
-        println!("(tidak ada volume LUKS terkunci)");
+        println!("(no locked LUKS volumes)");
         return Ok(());
     }
     for v in targets {
@@ -832,7 +851,7 @@ fn cmd_unlock(
                     println!("{l}");
                 }
                 println!(
-                    "volume #{} (source #{}) terbuka: fs={} ({} entry)",
+                    "volume #{} (source #{}) unlocked: fs={} ({} entries)",
                     u.volume_id, v.source_id, u.fs_type, u.entries
                 );
             }
@@ -841,7 +860,7 @@ fn cmd_unlock(
                     return Err(e);
                 }
                 println!(
-                    "volume #{} (source #{}): gagal unlock: {e:#}",
+                    "volume #{} (source #{}): unlock failed: {e:#}",
                     v.id, v.source_id
                 );
             }
@@ -863,14 +882,15 @@ fn cmd_triage(
         quick,
         passphrase: passphrase.map(|p| p.to_string()),
         keys,
-    };
+        rules: None,
+};
     let r = triage::run(db, &opts)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&r)?);
         return Ok(());
     }
     println!(
-        "triage : {} volume dipindai, {} dilewati; {} file ({}), {} byte volume, {} ms{}",
+        "triage : {} volumes scanned, {} skipped; {} files ({}), {} volume bytes, {} ms{}",
         r.stats.volumes_scanned,
         r.stats.volumes_skipped,
         r.stats.files_scanned,
@@ -882,7 +902,7 @@ fn cmd_triage(
     println!();
     println!("== Flag ({}) ==", r.flags.len());
     if r.flags.is_empty() {
-        println!("(tidak ada flag)");
+        println!("(no flags)");
     }
     for f in &r.flags {
         let path = f
@@ -907,9 +927,9 @@ fn cmd_triage(
             .unwrap_or_default();
         println!("  {}  {}{}{}", f.value, path, off, foff);
     }
-    println!("\n== Temuan lain ({}) ==", r.suspicious.len());
+    println!("\n== Other findings ({}) ==", r.suspicious.len());
     if r.suspicious.is_empty() {
-        println!("(tidak ada)");
+        println!("(none)");
     }
     for n in &r.suspicious {
         println!(
@@ -921,9 +941,9 @@ fn cmd_triage(
             human_size(n.size)
         );
     }
-    println!("\n== File terhapus ({}) ==", r.deleted.len());
+    println!("\n== Deleted files ({}) ==", r.deleted.len());
     if r.deleted.is_empty() {
-        println!("(tidak ada)");
+        println!("(none)");
     }
     for d in &r.deleted {
         println!(
@@ -940,10 +960,38 @@ fn cmd_triage(
         );
     }
     if !r.notes.is_empty() {
-        println!("\n== Catatan ==");
+        println!("\n== Notes ==");
         for n in &r.notes {
             println!("  - {n}");
         }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_carve(image: &Path, out: &Path, max_files: usize, max_size: usize) -> Result<()> {
+    let img = forcore::Image::open(image)?;
+    let view = forcore::view::View::plain(&img, 0, img.size);
+    let opts = forcore::carve::CarveOpts {
+        max_files,
+        max_file_size: max_size,
+        ..Default::default()
+    };
+    let report = forcore::carve::carve(&view, out, &opts)?;
+    println!(
+        "carve  : scanned {} bytes, carved {} files ({})",
+        report.scanned_bytes,
+        report.files.len(),
+        human_size(report.total_bytes as i64)
+    );
+    for f in &report.files {
+        println!(
+            "  {}  offset=0x{:x}  size={}  -> {}",
+            f.kind, f.offset, f.size, f.path
+        );
+    }
+    if report.truncated {
+        println!("  (truncated at configured limit)");
     }
     Ok(())
 }
@@ -966,19 +1014,20 @@ fn cmd_report(
             quick,
             passphrase: passphrase.map(|p| p.to_string()),
             keys,
-        },
+            rules: None,
+},
     )?;
     let rep = report::build(db, tr, case)?;
     let rendered = match format.to_ascii_lowercase().as_str() {
         "md" | "markdown" => report::render_markdown(&rep),
         "html" | "htm" => report::render_html(&rep),
         "json" => report::render_json(&rep)?,
-        other => bail!("format `{other}` tidak dikenal (pakai md|html|json)"),
+        other => bail!("unknown format `{other}` (use md|html|json)"),
     };
     match out {
         Some(p) => {
             std::fs::write(p, rendered)?;
-            println!("laporan ditulis ke {}", p.display());
+            println!("report written to {}", p.display());
         }
         None => {
             print!("{rendered}");

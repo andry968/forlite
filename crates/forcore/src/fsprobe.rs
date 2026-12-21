@@ -10,6 +10,7 @@ pub enum FsKind {
     Ext,
     Ntfs,
     Fat,
+    Exfat,
     Xfs,
     Btrfs,
     Squashfs,
@@ -25,6 +26,7 @@ impl FsKind {
             FsKind::Ext => "ext",
             FsKind::Ntfs => "ntfs",
             FsKind::Fat => "fat",
+            FsKind::Exfat => "exfat",
             FsKind::Xfs => "xfs",
             FsKind::Btrfs => "btrfs",
             FsKind::Squashfs => "squashfs",
@@ -93,16 +95,41 @@ pub fn probe_view(view: &View<'_>, offset: u64) -> Result<FsInfo> {
         });
     }
     if b.len() >= 11 && b[3..].starts_with(b"NTFS    ") {
-        return Ok(FsInfo::bare(FsKind::Ntfs));
+        let label = crate::ntfs::Ntfs::open(view.clone())
+            .ok()
+            .and_then(|fs| fs.label().map(str::to_string));
+        return Ok(FsInfo {
+            kind: FsKind::Ntfs,
+            label,
+            uuid: None,
+        });
+    }
+    if b.len() >= 11 && b[3..].starts_with(b"EXFAT   ") {
+        let label = crate::exfat::Exfat::open(view.clone())
+            .ok()
+            .and_then(|fs| fs.label().map(str::to_string));
+        return Ok(FsInfo {
+            kind: FsKind::Exfat,
+            label,
+            uuid: None,
+        });
     }
     if b.len() >= 0x10048 && b[0x10040..].starts_with(b"_BHRfS_M") {
         return Ok(FsInfo::bare(FsKind::Btrfs));
     }
     if b.len() >= 62 && b[54..].starts_with(b"FAT") {
-        return Ok(FsInfo::bare(FsKind::Fat));
+        return Ok(FsInfo {
+            kind: FsKind::Fat,
+            label: crate::fat::probe_label(b),
+            uuid: None,
+        });
     }
     if b.len() >= 86 && b[82..].starts_with(b"FAT32") {
-        return Ok(FsInfo::bare(FsKind::Fat));
+        return Ok(FsInfo {
+            kind: FsKind::Fat,
+            label: crate::fat::probe_label(b),
+            uuid: None,
+        });
     }
 
     // ext2/3/4: superblock di +1024, magic 0xEF53 di +0x38.

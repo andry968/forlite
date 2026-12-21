@@ -136,7 +136,7 @@ impl Vmdk {
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        format!("tipe extent VMDK tidak didukung: {kind}"),
+                        format!("unsupported VMDK extent type: {kind}"),
                     ))
                 }
             };
@@ -150,7 +150,7 @@ impl Vmdk {
         if extents.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "descriptor VMDK tidak punya extent yang bisa dibaca",
+                "VMDK descriptor has no readable extent",
             ));
         }
         Ok(Self {
@@ -202,7 +202,7 @@ impl SparseExtent {
         if &hdr[..4] != b"KDMV" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("bukan VMDK sparse: {}", path.display()),
+                format!("not a sparse VMDK: {}", path.display()),
             ));
         }
         let flags = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
@@ -215,11 +215,11 @@ impl SparseExtent {
         if flags & FLAG_COMPRESSED != 0 || flags & FLAG_MARKERS != 0 || comp != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "VMDK streamOptimized/terkompresi belum didukung reader native",
+                "VMDK streamOptimized/compressed is not supported by the native reader yet",
             ));
         }
         if grain_size == 0 || num_gtes == 0 || num_gtes > 1_000_000 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "VMDK: geometri grain tidak valid"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "VMDK: invalid grain geometry"));
         }
         if gd_sectors == GD_AT_END {
             // Footer: 1024 byte dari akhir file.

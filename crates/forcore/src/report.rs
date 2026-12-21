@@ -62,6 +62,14 @@ pub struct ReportTotals {
     pub flags: usize,
     pub suspicious: usize,
     pub deleted_files: usize,
+    #[serde(default)]
+    pub mismatch: usize,
+    #[serde(default)]
+    pub encrypted: usize,
+    #[serde(default)]
+    pub interesting: usize,
+    #[serde(default)]
+    pub notes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +92,20 @@ pub struct ReportTimeline {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportNote {
+    pub id: i64,
+    pub node_id: i64,
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub path: String,
+    pub name: String,
+    pub source_id: i64,
+    pub volume_id: i64,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaseReport {
     pub title: String,
     pub generated_at: i64,
@@ -92,6 +114,8 @@ pub struct CaseReport {
     pub sources: Vec<ReportSource>,
     pub totals: ReportTotals,
     pub tags: Vec<ReportTag>,
+    #[serde(default)]
+    pub notes: Vec<ReportNote>,
     pub timeline: ReportTimeline,
     pub triage: TriageReport,
 }
@@ -159,19 +183,40 @@ pub fn build(db: &Db, triage: TriageReport, case_path: &Path) -> Result<CaseRepo
             deleted: t.deleted,
         })
         .collect();
+    let notes = db
+        .all_notes()?
+        .into_iter()
+        .map(|n| ReportNote {
+            id: n.id,
+            node_id: n.node_id,
+            body: n.body,
+            created_at: n.created_at,
+            updated_at: n.updated_at,
+            path: n.path,
+            name: n.name,
+            source_id: n.source_id,
+            volume_id: n.volume_id,
+            deleted: n.deleted,
+        })
+        .collect::<Vec<_>>();
     let (min_mtime, max_mtime, dated_files) = db.timeline_range()?;
     totals.flags = triage.flags.len();
     totals.suspicious = triage.suspicious.len();
     totals.deleted_files = triage.deleted.len();
+    totals.mismatch = triage.mismatch.len();
+    totals.encrypted = triage.encrypted.len();
+    totals.interesting = triage.interesting.len();
+    totals.notes = notes.len();
 
     Ok(CaseReport {
-        title: "Laporan Case forlite".to_string(),
+        title: "Forlite Case Report".to_string(),
         generated_at: now_secs(),
         case_path: case_path.display().to_string(),
         schema_version: SCHEMA_VERSION,
         sources,
         totals,
         tags,
+        notes,
         timeline: ReportTimeline {
             min_mtime,
             max_mtime,
@@ -267,13 +312,13 @@ fn flag_locations_text(f: &crate::triage::FlagFinding) -> String {
 /// Render laporan ke Markdown.
 pub fn render_markdown(r: &CaseReport) -> String {
     let mut o = String::new();
-    o.push_str("# Laporan Case forlite\n\n");
-    o.push_str(&format!("- Dibuat: {}\n", fmt_ts(r.generated_at)));
+    o.push_str("# Forlite Case Report\n\n");
+    o.push_str(&format!("- Generated: {}\n", fmt_ts(r.generated_at)));
     o.push_str(&format!("- Case: `{}`\n", r.case_path));
-    o.push_str(&format!("- Schema DB: v{}\n\n", r.schema_version));
+    o.push_str(&format!("- DB schema: v{}\n\n", r.schema_version));
 
-    o.push_str("## Ringkasan\n\n");
-    o.push_str("| Source | Volume | Entry | File | Dir | Terhapus | Ukuran |\n");
+    o.push_str("## Summary\n\n");
+    o.push_str("| Source | Volume | Entry | Files | Dirs | Deleted | Size |\n");
     o.push_str("|---:|---:|---:|---:|---:|---:|---:|\n");
     o.push_str(&format!(
         "| {} | {} | {} | {} | {} | {} | {} |\n\n",
@@ -286,11 +331,15 @@ pub fn render_markdown(r: &CaseReport) -> String {
         human_size(r.totals.bytes)
     ));
     o.push_str(&format!(
-        "- Flag triage: **{}**, temuan nama mencurigakan: **{}**, file terhapus (triage): **{}**\n",
+        "- Triage flags: **{}**, suspicious names: **{}**, deleted files (triage): **{}**\n",
         r.totals.flags, r.totals.suspicious, r.totals.deleted_files
     ));
     o.push_str(&format!(
-        "- Timeline: {} s/d {} ({} file bertanggal)\n\n",
+        "- Extension mismatch: **{}**, encrypted: **{}**, interesting files: **{}**, analyst notes: **{}**\n",
+        r.totals.mismatch, r.totals.encrypted, r.totals.interesting, r.totals.notes
+    ));
+    o.push_str(&format!(
+        "- Timeline: {} to {} ({} dated files)\n\n",
         r.timeline
             .min_mtime
             .map(fmt_ts)
@@ -302,9 +351,9 @@ pub fn render_markdown(r: &CaseReport) -> String {
         r.timeline.dated_files
     ));
 
-    o.push_str("## Source & Volume\n\n");
+    o.push_str("## Sources & Volumes\n\n");
     if r.sources.is_empty() {
-        o.push_str("(tidak ada source)\n\n");
+        o.push_str("(no sources)\n\n");
     }
     for s in &r.sources {
         o.push_str(&format!(
@@ -313,16 +362,16 @@ pub fn render_markdown(r: &CaseReport) -> String {
             escape_md(&s.path)
         ));
         o.push_str(&format!(
-            "Format: **{}**, ukuran: {}, state: `{}`\n\n",
+            "Format: **{}**, size: {}, state: `{}`\n\n",
             s.format,
             human_size(s.size),
             s.state
         ));
         if s.volumes.is_empty() {
-            o.push_str("(tidak ada volume)\n\n");
+            o.push_str("(no volumes)\n\n");
             continue;
         }
-        o.push_str("| # | FS | Label | Offset | Ukuran | Entry | File | Dir | Terhapus | LUKS |\n");
+        o.push_str("| # | FS | Label | Offset | Size | Entry | Files | Dirs | Deleted | LUKS |\n");
         o.push_str("|---:|---|---|---:|---:|---:|---:|---:|---:|---|\n");
         for v in &s.volumes {
             let luks = match &v.luks {
@@ -349,11 +398,11 @@ pub fn render_markdown(r: &CaseReport) -> String {
         o.push('\n');
     }
 
-    o.push_str("## Tag\n\n");
+    o.push_str("## Tags\n\n");
     if r.tags.is_empty() {
-        o.push_str("(belum ada tag)\n\n");
+        o.push_str("(no tags yet)\n\n");
     } else {
-        o.push_str("| Label | Path | Source | Terhapus |\n|---|---|---:|---|\n");
+        o.push_str("| Label | Path | Source | Deleted |\n|---|---|---:|---|\n");
         for t in &r.tags {
             o.push_str(&format!(
                 "| {} | `src{}:{}` | {} | {} |\n",
@@ -361,17 +410,33 @@ pub fn render_markdown(r: &CaseReport) -> String {
                 t.source_id,
                 escape_md(&t.path),
                 t.source_id,
-                if t.deleted { "ya" } else { "tidak" }
+                if t.deleted { "yes" } else { "no" }
             ));
         }
         o.push('\n');
     }
 
-    o.push_str("## Triage CTF\n\n");
+    if !r.notes.is_empty() {
+        o.push_str("## Analyst Notes\n\n");
+        o.push_str("| Path | Source | Updated | Note |\n|---|---:|---|---|\n");
+        for n in &r.notes {
+            o.push_str(&format!(
+                "| `src{}:{}` | {} | {} | {} |\n",
+                n.source_id,
+                escape_md(&n.path),
+                n.source_id,
+                fmt_ts(n.updated_at),
+                escape_md(&n.body)
+            ));
+        }
+        o.push('\n');
+    }
+
+    o.push_str("## CTF Triage\n\n");
     let st = &r.triage.stats;
     o.push_str(&format!(
-        "- Mode: {}, waktu: {} ms\n- Volume dipindai: {}, dilewati: {}\n- File dipindai: {} ({} byte), byte volume dipindai: {}\n\n",
-        if r.triage.quick { "quick (tanpa scan byte)" } else { "lengkap" },
+        "- Mode: {}, time: {} ms\n- Volumes scanned: {}, skipped: {}\n- Files scanned: {} ({} bytes), volume bytes scanned: {}\n\n",
+        if r.triage.quick { "quick (no raw byte scan)" } else { "full" },
         st.elapsed_ms,
         st.volumes_scanned,
         st.volumes_skipped,
@@ -382,14 +447,14 @@ pub fn render_markdown(r: &CaseReport) -> String {
 
     o.push_str(&format!("### Flag ({})\n\n", r.triage.flags.len()));
     if r.triage.flags.is_empty() {
-        o.push_str("(tidak ada flag ditemukan)\n\n");
+        o.push_str("(no flags found)\n\n");
     } else {
         o.push_str("```text\n");
         for f in &r.triage.flags {
             o.push_str(&format!("{}\n", f.value));
         }
         o.push_str("```\n\n");
-        o.push_str("| Flag | Lokasi |\n|---|---|\n");
+        o.push_str("| Flag | Location |\n|---|---|\n");
         for f in &r.triage.flags {
             let loc = flag_locations_text(f);
             o.push_str(&format!(
@@ -402,13 +467,13 @@ pub fn render_markdown(r: &CaseReport) -> String {
     }
 
     o.push_str(&format!(
-        "### Temuan lain ({})\n\n",
+        "### Other findings ({})\n\n",
         r.triage.suspicious.len()
     ));
     if r.triage.suspicious.is_empty() {
-        o.push_str("(tidak ada nama mencurigakan)\n\n");
+        o.push_str("(no suspicious names)\n\n");
     } else {
-        o.push_str("| Path | Alasan | Source | Ukuran | Terhapus |\n|---|---|---:|---:|---|\n");
+        o.push_str("| Path | Reason | Source | Size | Deleted |\n|---|---|---:|---:|---|\n");
         for n in &r.triage.suspicious {
             o.push_str(&format!(
                 "| `src{}:{}` | {} | {} | {} | {} |\n",
@@ -417,20 +482,84 @@ pub fn render_markdown(r: &CaseReport) -> String {
                 n.reason,
                 n.source_id,
                 human_size(n.size),
-                if n.deleted { "ya" } else { "tidak" }
+                if n.deleted { "yes" } else { "no" }
             ));
         }
         o.push('\n');
     }
 
     o.push_str(&format!(
-        "### File terhapus ({})\n\n",
+        "### Extension mismatch ({})\n\n",
+        r.triage.mismatch.len()
+    ));
+    if r.triage.mismatch.is_empty() {
+        o.push_str("(no extension mismatch)\n\n");
+    } else {
+        o.push_str("| Path | Type | Reason | Source |\n|---|---|---|---:|\n");
+        for m in &r.triage.mismatch {
+            o.push_str(&format!(
+                "| `src{}:{}` | {} ({}) | {} | {} |\n",
+                m.source_id,
+                escape_md(&m.path),
+                escape_md(&m.file_type),
+                escape_md(&m.mime),
+                escape_md(&m.reason),
+                m.source_id
+            ));
+        }
+        o.push('\n');
+    }
+
+    o.push_str(&format!(
+        "### Encrypted files ({})\n\n",
+        r.triage.encrypted.len()
+    ));
+    if r.triage.encrypted.is_empty() {
+        o.push_str("(no encrypted files detected)\n\n");
+    } else {
+        o.push_str("| Path | Reason | Size | Source |\n|---|---|---:|---:|\n");
+        for e in &r.triage.encrypted {
+            o.push_str(&format!(
+                "| `src{}:{}` | {} | {} | {} |\n",
+                e.source_id,
+                escape_md(&e.path),
+                escape_md(&e.reason),
+                human_size(e.size),
+                e.source_id
+            ));
+        }
+        o.push('\n');
+    }
+
+    o.push_str(&format!(
+        "### Interesting files ({})\n\n",
+        r.triage.interesting.len()
+    ));
+    if r.triage.interesting.is_empty() {
+        o.push_str("(no interesting files)\n\n");
+    } else {
+        o.push_str("| Path | Rule | Size | Deleted |\n|---|---|---:|---|\n");
+        for n in &r.triage.interesting {
+            o.push_str(&format!(
+                "| `src{}:{}` | {} | {} | {} |\n",
+                n.source_id,
+                escape_md(&n.path),
+                escape_md(&n.reason),
+                human_size(n.size),
+                if n.deleted { "yes" } else { "no" }
+            ));
+        }
+        o.push('\n');
+    }
+
+    o.push_str(&format!(
+        "### Deleted files ({})\n\n",
         r.triage.deleted.len()
     ));
     if r.triage.deleted.is_empty() {
-        o.push_str("(tidak ada file terhapus)\n\n");
+        o.push_str("(no deleted files)\n\n");
     } else {
-        o.push_str("| Path | Source | Ukuran | mtime |\n|---|---:|---:|---|\n");
+        o.push_str("| Path | Source | Size | mtime |\n|---|---:|---:|---|\n");
         for d in &r.triage.deleted {
             o.push_str(&format!(
                 "| `src{}:{}` | {} | {} | {} |\n",
@@ -445,7 +574,7 @@ pub fn render_markdown(r: &CaseReport) -> String {
     }
 
     if !r.triage.notes.is_empty() {
-        o.push_str("### Catatan\n\n");
+        o.push_str("### Notes\n\n");
         for n in &r.triage.notes {
             o.push_str(&format!("- {}\n", escape_md(n)));
         }
@@ -457,9 +586,9 @@ pub fn render_markdown(r: &CaseReport) -> String {
 /// Render laporan ke HTML mandiri (CSS inline, aman dicetak).
 pub fn render_html(r: &CaseReport) -> String {
     let mut o = String::new();
-    o.push_str("<!doctype html>\n<html lang=\"id\"><head><meta charset=\"utf-8\">");
+    o.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
     o.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-    o.push_str("<title>Laporan Case forlite</title><style>");
+    o.push_str("<title>Forlite Case Report</title><style>");
     o.push_str(
         "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;color:#1b2330;background:#fff;line-height:1.45}\
          h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:28px 0 10px;border-bottom:1px solid #d7dde6;padding-bottom:4px}\
@@ -476,13 +605,13 @@ pub fn render_html(r: &CaseReport) -> String {
     o.push_str("</style></head><body>");
     o.push_str(&format!("<h1>{}</h1>", escape_html(&r.title)));
     o.push_str(&format!(
-        "<div class=\"meta\">Dibuat: {} &middot; Case: <code>{}</code> &middot; Schema DB v{}</div>",
+        "<div class=\"meta\">Generated: {} &middot; Case: <code>{}</code> &middot; DB schema v{}</div>",
         fmt_ts(r.generated_at),
         escape_html(&r.case_path),
         r.schema_version
     ));
 
-    o.push_str("<h2>Ringkasan</h2><table><thead><tr><th>Source</th><th>Volume</th><th>Entry</th><th>File</th><th>Dir</th><th>Terhapus</th><th>Ukuran</th></tr></thead><tbody><tr>");
+    o.push_str("<h2>Summary</h2><table><thead><tr><th>Source</th><th>Volume</th><th>Entry</th><th>Files</th><th>Dirs</th><th>Deleted</th><th>Size</th></tr></thead><tbody><tr>");
     o.push_str(&format!(
         "<td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table>",
         r.totals.sources,
@@ -494,11 +623,15 @@ pub fn render_html(r: &CaseReport) -> String {
         human_size(r.totals.bytes)
     ));
     o.push_str(&format!(
-        "<p>Flag triage: <b>{}</b> &middot; temuan nama mencurigakan: <b>{}</b> &middot; file terhapus (triage): <b>{}</b></p>",
+        "<p>Triage flags: <b>{}</b> &middot; suspicious names: <b>{}</b> &middot; deleted files (triage): <b>{}</b></p>",
         r.totals.flags, r.totals.suspicious, r.totals.deleted_files
     ));
     o.push_str(&format!(
-        "<p>Timeline: {} s/d {} ({} file bertanggal)</p>",
+        "<p>Extension mismatch: <b>{}</b> &middot; encrypted: <b>{}</b> &middot; interesting files: <b>{}</b> &middot; analyst notes: <b>{}</b></p>",
+        r.totals.mismatch, r.totals.encrypted, r.totals.interesting, r.totals.notes
+    ));
+    o.push_str(&format!(
+        "<p>Timeline: {} to {} ({} dated files)</p>",
         r.timeline
             .min_mtime
             .map(fmt_ts)
@@ -510,9 +643,9 @@ pub fn render_html(r: &CaseReport) -> String {
         r.timeline.dated_files
     ));
 
-    o.push_str("<h2>Source &amp; Volume</h2>");
+    o.push_str("<h2>Sources &amp; Volumes</h2>");
     if r.sources.is_empty() {
-        o.push_str("<p class=\"muted\">(tidak ada source)</p>");
+        o.push_str("<p class=\"muted\">(no sources)</p>");
     }
     for s in &r.sources {
         o.push_str(&format!(
@@ -521,16 +654,16 @@ pub fn render_html(r: &CaseReport) -> String {
             escape_html(&s.path)
         ));
         o.push_str(&format!(
-            "<p>Format: <b>{}</b> &middot; ukuran: {} &middot; state: <code>{}</code></p>",
+            "<p>Format: <b>{}</b> &middot; size: {} &middot; state: <code>{}</code></p>",
             escape_html(&s.format),
             human_size(s.size),
             escape_html(&s.state)
         ));
         if s.volumes.is_empty() {
-            o.push_str("<p class=\"muted\">(tidak ada volume)</p>");
+            o.push_str("<p class=\"muted\">(no volumes)</p>");
             continue;
         }
-        o.push_str("<table><thead><tr><th>#</th><th>FS</th><th>Label</th><th>Offset</th><th>Ukuran</th><th>Entry</th><th>File</th><th>Dir</th><th>Terhapus</th><th>LUKS</th></tr></thead><tbody>");
+        o.push_str("<table><thead><tr><th>#</th><th>FS</th><th>Label</th><th>Offset</th><th>Size</th><th>Entry</th><th>Files</th><th>Dirs</th><th>Deleted</th><th>LUKS</th></tr></thead><tbody>");
         for v in &s.volumes {
             let luks = match &v.luks {
                 Some(m) => format!(
@@ -556,11 +689,11 @@ pub fn render_html(r: &CaseReport) -> String {
         o.push_str("</tbody></table>");
     }
 
-    o.push_str("<h2>Tag</h2>");
+    o.push_str("<h2>Tags</h2>");
     if r.tags.is_empty() {
-        o.push_str("<p class=\"muted\">(belum ada tag)</p>");
+        o.push_str("<p class=\"muted\">(no tags yet)</p>");
     } else {
-        o.push_str("<table><thead><tr><th>Label</th><th>Path</th><th>Source</th><th>Terhapus</th></tr></thead><tbody>");
+        o.push_str("<table><thead><tr><th>Label</th><th>Path</th><th>Source</th><th>Deleted</th></tr></thead><tbody>");
         for t in &r.tags {
             o.push_str(&format!(
                 "<tr><td><span class=\"tag\">{}</span></td><td><code>src{}:{}</code></td><td>{}</td><td>{}</td></tr>",
@@ -568,17 +701,32 @@ pub fn render_html(r: &CaseReport) -> String {
                 t.source_id,
                 escape_html(&t.path),
                 t.source_id,
-                if t.deleted { "ya" } else { "tidak" }
+                if t.deleted { "yes" } else { "no" }
             ));
         }
         o.push_str("</tbody></table>");
     }
 
-    o.push_str("<h2>Triage CTF</h2>");
+    if !r.notes.is_empty() {
+        o.push_str("<h2>Analyst Notes</h2><table><thead><tr><th>Path</th><th>Source</th><th>Updated</th><th>Note</th></tr></thead><tbody>");
+        for n in &r.notes {
+            o.push_str(&format!(
+                "<tr><td><code>src{}:{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                n.source_id,
+                escape_html(&n.path),
+                n.source_id,
+                fmt_ts(n.updated_at),
+                escape_html(&n.body)
+            ));
+        }
+        o.push_str("</tbody></table>");
+    }
+
+    o.push_str("<h2>CTF Triage</h2>");
     let st = &r.triage.stats;
     o.push_str(&format!(
-        "<p>Mode: {} &middot; waktu: {} ms<br>Volume dipindai: {}, dilewati: {}<br>File dipindai: {} ({} byte), byte volume dipindai: {}</p>",
-        if r.triage.quick { "quick (tanpa scan byte)" } else { "lengkap" },
+        "<p>Mode: {} &middot; time: {} ms<br>Volumes scanned: {}, skipped: {}<br>Files scanned: {} ({} bytes), volume bytes scanned: {}</p>",
+        if r.triage.quick { "quick (no raw byte scan)" } else { "full" },
         st.elapsed_ms,
         st.volumes_scanned,
         st.volumes_skipped,
@@ -589,14 +737,14 @@ pub fn render_html(r: &CaseReport) -> String {
 
     o.push_str(&format!("<h3>Flag ({})</h3>", r.triage.flags.len()));
     if r.triage.flags.is_empty() {
-        o.push_str("<p class=\"muted\">(tidak ada flag ditemukan)</p>");
+        o.push_str("<p class=\"muted\">(no flags found)</p>");
     } else {
         o.push_str("<pre>");
         for f in &r.triage.flags {
             o.push_str(&format!("{}\n", escape_html(&f.value)));
         }
         o.push_str("</pre>");
-        o.push_str("<table><thead><tr><th>Flag</th><th>Lokasi</th></tr></thead><tbody>");
+        o.push_str("<table><thead><tr><th>Flag</th><th>Location</th></tr></thead><tbody>");
         for f in &r.triage.flags {
             let loc = flag_locations_text(f);
             o.push_str(&format!(
@@ -609,13 +757,13 @@ pub fn render_html(r: &CaseReport) -> String {
     }
 
     o.push_str(&format!(
-        "<h3>Temuan lain ({})</h3>",
+        "<h3>Other findings ({})</h3>",
         r.triage.suspicious.len()
     ));
     if r.triage.suspicious.is_empty() {
-        o.push_str("<p class=\"muted\">(tidak ada nama mencurigakan)</p>");
+        o.push_str("<p class=\"muted\">(no suspicious names)</p>");
     } else {
-        o.push_str("<table><thead><tr><th>Path</th><th>Alasan</th><th>Source</th><th>Ukuran</th><th>Terhapus</th></tr></thead><tbody>");
+        o.push_str("<table><thead><tr><th>Path</th><th>Reason</th><th>Source</th><th>Size</th><th>Deleted</th></tr></thead><tbody>");
         for n in &r.triage.suspicious {
             o.push_str(&format!(
                 "<tr><td><code>src{}:{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -624,20 +772,84 @@ pub fn render_html(r: &CaseReport) -> String {
                 escape_html(&n.reason),
                 n.source_id,
                 human_size(n.size),
-                if n.deleted { "ya" } else { "tidak" }
+                if n.deleted { "yes" } else { "no" }
             ));
         }
         o.push_str("</tbody></table>");
     }
 
     o.push_str(&format!(
-        "<h3>File terhapus ({})</h3>",
+        "<h3>Extension mismatch ({})</h3>",
+        r.triage.mismatch.len()
+    ));
+    if r.triage.mismatch.is_empty() {
+        o.push_str("<p class=\"muted\">(no extension mismatch)</p>");
+    } else {
+        o.push_str("<table><thead><tr><th>Path</th><th>Type</th><th>Reason</th><th>Source</th></tr></thead><tbody>");
+        for m in &r.triage.mismatch {
+            o.push_str(&format!(
+                "<tr><td><code>src{}:{}</code></td><td>{} ({})</td><td>{}</td><td>{}</td></tr>",
+                m.source_id,
+                escape_html(&m.path),
+                escape_html(&m.file_type),
+                escape_html(&m.mime),
+                escape_html(&m.reason),
+                m.source_id
+            ));
+        }
+        o.push_str("</tbody></table>");
+    }
+
+    o.push_str(&format!(
+        "<h3>Encrypted files ({})</h3>",
+        r.triage.encrypted.len()
+    ));
+    if r.triage.encrypted.is_empty() {
+        o.push_str("<p class=\"muted\">(no encrypted files detected)</p>");
+    } else {
+        o.push_str("<table><thead><tr><th>Path</th><th>Reason</th><th>Size</th><th>Source</th></tr></thead><tbody>");
+        for e in &r.triage.encrypted {
+            o.push_str(&format!(
+                "<tr><td><code>src{}:{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                e.source_id,
+                escape_html(&e.path),
+                escape_html(&e.reason),
+                human_size(e.size),
+                e.source_id
+            ));
+        }
+        o.push_str("</tbody></table>");
+    }
+
+    o.push_str(&format!(
+        "<h3>Interesting files ({})</h3>",
+        r.triage.interesting.len()
+    ));
+    if r.triage.interesting.is_empty() {
+        o.push_str("<p class=\"muted\">(no interesting files)</p>");
+    } else {
+        o.push_str("<table><thead><tr><th>Path</th><th>Rule</th><th>Size</th><th>Deleted</th></tr></thead><tbody>");
+        for n in &r.triage.interesting {
+            o.push_str(&format!(
+                "<tr><td><code>src{}:{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                n.source_id,
+                escape_html(&n.path),
+                escape_html(&n.reason),
+                human_size(n.size),
+                if n.deleted { "yes" } else { "no" }
+            ));
+        }
+        o.push_str("</tbody></table>");
+    }
+
+    o.push_str(&format!(
+        "<h3>Deleted files ({})</h3>",
         r.triage.deleted.len()
     ));
     if r.triage.deleted.is_empty() {
-        o.push_str("<p class=\"muted\">(tidak ada file terhapus)</p>");
+        o.push_str("<p class=\"muted\">(no deleted files)</p>");
     } else {
-        o.push_str("<table><thead><tr><th>Path</th><th>Source</th><th>Ukuran</th><th>mtime</th></tr></thead><tbody>");
+        o.push_str("<table><thead><tr><th>Path</th><th>Source</th><th>Size</th><th>mtime</th></tr></thead><tbody>");
         for d in &r.triage.deleted {
             o.push_str(&format!(
                 "<tr><td><code>src{}:{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -652,7 +864,7 @@ pub fn render_html(r: &CaseReport) -> String {
     }
 
     if !r.triage.notes.is_empty() {
-        o.push_str("<h3>Catatan</h3><ul>");
+        o.push_str("<h3>Notes</h3><ul>");
         for n in &r.triage.notes {
             o.push_str(&format!("<li>{}</li>", escape_html(n)));
         }

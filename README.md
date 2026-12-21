@@ -1,246 +1,409 @@
-# forlite — Autopsy remake yang ringan
+# Forlite — a lightweight Autopsy remake
 
-Ganti Autopsy legacy: buka image bukti, langsung lihat isinya, tanpa JVM,
-tanpa Solr, tanpa langkah "Add Host".
+Replace legacy Autopsy: open an evidence image and inspect its contents
+immediately, with no JVM, no Solr, and no "Add Host" step.
 
-Status: **M3 selesai** — LUKS1/LUKS2 (unlock di memori), triage CTF lintas
-source, dan report Markdown/HTML/JSON; plus semua fitur M2 (reader filesystem
-native ext2/3/4/squashfs/cpio, LVM2, FTS5, timeline, tag) dan M1/M0 (CLI,
-reader native VDI/VMDK, server web lokal axum + React).
+Status: **M9 complete** — case-first landing + case store, shell/workspace
+polish (2-row topbar, text nav, scoped context menu, host-folder export),
+file inspector (type/MIME, grouped metadata, lazy SHA-256/MD5 with
+`hash_cache`), extra preview viewers (Strings, Image, Archive, Document),
+the Overview dashboard, preview inspector polish (header tag chips, compact
+grouped metadata, resizable meta splitter), and lightweight forensic modules
+(extension mismatch + encryption detection, configurable interesting-file
+rules, analyst notes + sidebar ANALYSIS dock, Email and browser Web artifact
+lists/viewers, schema v6); plus M4 (native NTFS, FAT12/16/32, exFAT and qcow2
+readers, UTF-16 text extraction, signature carver), M3 (LUKS1/LUKS2 unlocked
+in memory, cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
+ext2/3/4/squashfs/cpio readers, LVM2, FTS5, timeline, tags), and M1/M0 (CLI,
+native VDI/VMDK readers, local axum web server + React).
 
-## Angka M0/M1/M2/M3 (diukur di mesin ini, build release)
+## M0–M9 numbers (measured on this machine, debug/release build)
 
-| Operasi | Hasil |
+| Operation | Result |
 |---|---|
-| Index ext4 60.054 entry (60k file) | **314 ms** — 191k entry/s (M0, TSK) |
-| Index ext4 2.011 entry — native (M2) | **9 ms** — 223k entry/s (+ FTS 12 ms) |
-| Index ext4 2.011 entry — lewat TSK (M1) | 12–20 ms |
-| VDI 19 MB (virtual 1 GB) berisi ext4 → index native, **tanpa cache raw** | **26 ms** total (index 9 ms + FTS 12 ms); sebelumnya 327 ms + cache |
-| VMDK sparse 13 MB (virtual 1 GB) berisi ext4 → index native | **~26 ms** total, tanpa cache |
-| Index squashfs zstd 306 entry (303 file, multi-block + 280 file) | **5 ms** + FTS 9 ms |
-| `cat` file (buka case + query + baca native) | **~2 ms** per pemanggilan, termasuk startup proses |
-| Cari isi FTS5 (`search`) | **13–15 ms** per pemanggilan (± 2.6k dokumen teks) |
-| `timeline --limit 500` | **10 ms** per pemanggilan |
-| Scan 2 GB, 4 pola, 12 thread | **373 ms** — 5.5 GB/s (memory-backed, /tmp tmpfs) |
-| DB untuk 60k entry | 12 MB (≈100 MB untuk 500k entry) |
-| LUKS1/LUKS2 sintetis 8 MB: `add` (terkunci / unlock+index+FTS) | **~8 ms** per pemanggilan CLI |
-| `cat` file di dalam LUKS (buka case + KDF + baca) | **~9 ms** |
-| Triage CTF 2×8 MB LUKS (16 MB byte volume + flag) | **~170–200 ms** (quick **~9 ms**) |
-| Report Markdown/HTML/JSON 2 source LUKS (termasuk triage penuh) | **~160–195 ms** (ukuran 1.9–5 KB) |
-| KDF LUKS2 Argon2id fixture cryptsetup (payload belum ber-fs) | **~153 ms** |
-| Binary release `forlite` / `forlite-server` | 4.9 MB / 6.1 MB |
+| Index ext4 60,054 entries (60k files) | **314 ms** — 191k entries/s (M0, TSK) |
+| Index ext4 2,011 entries — native (M2) | **9 ms** — 223k entries/s (+ FTS 12 ms) |
+| Index ext4 2,011 entries — via TSK (M1) | 12–20 ms |
+| VDI 19 MB (1 GB virtual) containing ext4 → native index, **no raw cache** | **26 ms** total (index 9 ms + FTS 12 ms); previously 327 ms + cache |
+| VMDK sparse 13 MB (1 GB virtual) containing ext4 → native index | **~26 ms** total, no cache |
+| Index squashfs zstd 306 entries (303 files, multi-block + 280 files) | **5 ms** + FTS 9 ms |
+| `cat` a file (open case + query + native read) | **~2 ms** per call, including process startup |
+| FTS5 content search (`search`) | **13–15 ms** per call (± 2.6k text docs) |
+| `timeline --limit 500` | **10 ms** per call |
+| Scan 2 GB, 4 patterns, 12 threads | **373 ms** — 5.5 GB/s (memory-backed, /tmp tmpfs) |
+| DB for 60k entries | 12 MB (≈100 MB for 500k entries) |
+| Synthetic LUKS1/LUKS2 8 MB: `add` (locked / unlock+index+FTS) | **~8 ms** per CLI call |
+| `cat` a file inside LUKS (open case + KDF + read) | **~9 ms** |
+| CTF triage, 2×8 MB LUKS (16 MB volume bytes + flag) | **~170–200 ms** (quick **~9 ms**) |
+| Markdown/HTML/JSON report, 2 LUKS sources (including full triage) | **~160–195 ms** (1.9–5 KB output) |
+| LUKS2 Argon2id KDF, cryptsetup fixture (payload has no fs yet) | **~153 ms** |
+| M4 integration tests (NTFS/FAT/exFAT/qcow2 synthetic fixtures + carver) | **~50 ms** total (5 tests) |
+| M5–M7 integration tests (cases/export/inspector/archive/OOXML) | **~10 ms** total (8 tests) |
+| M8–M9 integration tests (overview/rules/notes/email/web/forensics) | **~50 ms** total (8 tests) |
+| Release binary `forlite` / `forlite-server` | 5.1 MB / 6.8 MB |
 
-Ekstrapolasi untuk 40–50 GB: index ext4 ≈ 3–10 detik (I/O bound), raw scan
-≈ 25–100 detik di SSD (≈5 menit di HDD). Memory-backed, angka scan di atas
-adalah batas atas; di disk riil yang membatasi adalah bandwidth disk.
+Extrapolation for 40–50 GB: ext4 index ≈ 3–10 seconds (I/O bound), raw scan
+≈ 25–100 seconds on SSD (≈5 minutes on HDD). The numbers above are
+memory-backed and are an upper bound; real disk bandwidth is the limiting
+factor.
 
-## Yang sudah jalan
+## What works
 
-- **LUKS1 & LUKS2**: parse header langsung dari `View`; unlock keyslot
-  PBKDF2 (LUKS1/LUKS2) dan Argon2i/Argon2id (LUKS2), AF-merge, cipher
-  AES-XTS (plain64/plain64be) dan AES-CBC-ESSIV:sha256, sector 512/4096.
-  Volume tanpa passphrase disimpan terkunci (`fs_type="luks"`); unlock
-  mengindeks ulang isinya. Passphrase/master key **hanya di memori** — tidak
-  pernah ditulis ke DB, log, case, atau report; server menyimpan kunci per
-  volume di memori dan memintanya lagi setelah server restart.
-- **Format**: raw/`.img`/`.dd` (native), **VDI** (dynamic/static, native),
-  **VMDK** (monolithicSparse tanpa kompresi, descriptor multi-extent FLAT/
-  SPARSE/ZERO, native), E01/qcow2/VHDX (lewat Sleuth Kit untuk indexing)
-- **Partisi**: MBR + GPT, termasuk multi-partisi di satu image
-- **LVM2** (single PV): metadata VG di-parse oleh Rust, tiap logical volume
-  jadi volume sendiri (extent linear/striped 1 PV dipetakan ke segmen `View`)
-- **Filesystem native**: ext2/3/4 (extent tree, indirect block, symlink cepat,
-  file terhapus dari slack dirent), **squashfs 4.0** (gzip/zlib, xz, lz4, zstd;
-  inode basic/extended, fragmen, tabel id, symlink), **cpio newc** (mentah
-  maupun terkompresi gzip/xz/zstd — initramfs); NTFS/FAT/XFS/Btrfs dikenali
-  (index NTFS/FAT lewat TSK)
-- **Case**: satu file SQLite mode WAL (`case.db`), bisa banyak source;
-  semua source di satu case ikut pencarian global
-- **Indexer**: listing satu transaksi ke SQLite; ext4/squashfs/cpio memakai
-  reader native (termasuk file terhapus), NTFS/FAT lewat `fls -r -m /`
-- **FTS5 isi file**: saat `add`, file teks (`size <= 8 MB`, head 256 KB,
-  tanpa NUL, ≥90% printable) otomatis diekstrak ke tabel `node_fts`;
-  pencarian frasa/AND aman dengan snippet highlight, lintas source/volume
-- **Timeline**: daftar file berdasarkan mtime lintas source, filter rentang
-  waktu (unix epoch atau `YYYY-MM-DD [HH:MM:SS]` UTC), file terhapus, direktori
-- **Tag**: label bukti per file (UNIQUE per node+label), bisa difilter per label
-- **Baca file**: native untuk ext4/squashfs/cpio/LVM, `icat` untuk NTFS/FAT;
-  VDI/VMDK dengan ext4/squashfs/cpio **tidak membuat cache raw sama sekali**
-- **Search nama**: substring di path, bisa lintas source dalam satu case
-- **Raw grep**: Aho-Corasick + pread paralel, tanpa proses eksternal,
-  aman melewati batas chunk
-- **Triage CTF** (lintas source, termasuk di dalam VDI/VMDK/LVM/LUKS yang
-  terbuka): flag di isi file (≤8 MB), nama file, dan scan byte logical
-  volume (chunk 4 MB + overlap 256 B; mendeteksi `flag{`, `CTF{`, `HTB{`,
-  `picoCTF{`, dll.), daftar nama mencurigakan (`flag`, `password`, `secret`,
-  arsip, dll.) dan file terhapus; volume LUKS terkunci dilewati dengan
-  catatan; mode ringkas `quick` melewati scan byte volume
-- **Report case**: Markdown, HTML mandiri (CSS inline, ter-escape), atau
-  JSON — ringkasan source/volume/statistik, status LUKS, tag, rentang
-  timeline, dan hasil triage
-- **Web UI** (`forlite-server`): sidebar ala VS Code dengan panel Tambah
-  Data Source di atas daftar source + dialog Browse path (file/folder,
-  filter, hidden, lokasi cepat), tree isi volume yang langsung terbuka semua
-  (collapse/expand, virtualisasi baris, auto-reveal dari search/timeline),
-  preview text/hex, cari nama/isi (FTS5), panel Timeline yang rapi, Tags,
-  Triage, dan Report, tambah/hapus tag di panel preview, raw grep, form
-  unlock LUKS + passphrase saat add, tombol unduh report, SSE untuk refresh
-  otomatis, SPA tertanam di binary server
+- **LUKS1 & LUKS2**: parse headers directly from a `View`; unlock keyslots
+  with PBKDF2 (LUKS1/LUKS2) and Argon2i/Argon2id (LUKS2), AF-merge, AES-XTS
+  (plain64/plain64be) and AES-CBC-ESSIV:sha256 ciphers, 512/4096 sectors.
+  Volumes without a passphrase stay locked (`fs_type="luks"`); unlocking
+  re-indexes their contents. Passphrases/master keys live **in memory only** —
+  never written to the DB, logs, case file, or report. The server keeps keys
+  per volume in memory and asks again after a server restart.
+- **Formats**: raw/`.img`/`.dd` (native), **VDI** (dynamic/static, native),
+  **VMDK** (monolithicSparse uncompressed, multi-extent FLAT/SPARSE/ZERO
+  descriptors, native), **qcow2** v2/v3 standard + zero clusters (native),
+  E01/VHDX (via Sleuth Kit for indexing); compressed qcow2 clusters, backing
+  files, encryption and extended L2 fall back to Sleuth Kit
+- **Partitions**: MBR + GPT, including multiple partitions per image
+- **LVM2** (single PV): VG metadata is parsed in Rust; each logical volume
+  becomes its own volume (linear/striped extents on one PV map to `View`
+  segments)
+- **Native filesystems**: ext2/3/4 (extent tree, indirect blocks, fast
+  symlinks, deleted files from slack dirents), **squashfs 4.0** (gzip/zlib,
+  xz, lz4, zstd; basic/extended inodes, fragments, id table, symlinks),
+  **cpio newc** (raw or gzip/xz/zstd compressed — initramfs), **NTFS** (MFT,
+  update-sequence fixups, resident/non-resident `$DATA` data runs, sparse
+  runs, deleted records via the in-use flag, Alternate Data Streams as
+  `file:stream` nodes, volume label), **FAT12/16/32** (LFN, subdirectories,
+  deleted entries, NTRes lowercase flags, volume label), **exFAT** (FAT and
+  contiguous chains, file/stream/name entry sets, deleted entries, volume
+  label). XFS/Btrfs are detected only.
+- **Case**: one SQLite file in WAL mode per case, multiple sources per case;
+  global search covers all sources in the case. The UI never shows the case
+  DB path. Saved cases live in `${XDG_DATA_HOME:-$HOME/.local/share}/forlite/cases/`
+  (`<id>.db`, override with `--cases-dir`/`FORLITE_CASES_DIR`); the landing
+  page lists/creates/opens/deletes them, and `--case PATH` still opens one
+  specific DB directly.
+- **Indexer**: one transaction for the whole listing; ext4/squashfs/cpio/
+  NTFS/FAT/exFAT use the native readers (including deleted files, no raw
+  cache); TSK is only a fallback for unsupported structures
+- **FTS5 file content**: on `add`, text files (`size <= 8 MB`, first 256 KB,
+  no NUL, ≥90% printable) are extracted into the `node_fts` table; UTF-16
+  LE/BE (BOM or NUL interleaving) is decoded to UTF-8 first; phrase/AND
+  search is safe and returns highlighted snippets across sources/volumes
+- **Timeline**: files ordered by mtime across sources, time-range filter
+  (unix epoch or `YYYY-MM-DD [HH:MM:SS]` UTC), deleted files, directories
+- **Tags**: per-file evidence labels (UNIQUE per node+label), filterable by label
+- **Read file**: native for ext4/squashfs/cpio/NTFS/FAT/exFAT, including
+  files inside VDI/VMDK/qcow2/LVM/LUKS; VDI/VMDK/qcow2 with supported
+  filesystems create **no raw cache at all**
+- **Carver** (`forlite carve <image> --out dir`): streaming signature scan
+  for JPEG, PNG, PDF, and ZIP files (`PK\x03\x04` .. EOCD with comment
+  length), with per-file size, file-count, and total-byte limits; writes
+  `NNNNN_kind_offset.ext` files and reports source offsets
+- **Name search**: substring match on paths, across sources in one case
+- **Raw grep**: Aho-Corasick + parallel pread, no external process, safe
+  across chunk boundaries
+- **CTF triage** (across sources, including inside unlocked VDI/VMDK/qcow2/LVM/LUKS):
+  flags in file contents (≤8 MB, native readers for NTFS/FAT/exFAT too), file
+  names, and raw logical volume byte
+  scan (4 MB chunks + 256 B overlap; detects `flag{`, `CTF{`, `HTB{`,
+  `picoCTF{`, etc.), suspicious name list (`flag`, `password`, `secret`,
+  archives, etc.) and deleted files; locked LUKS volumes are skipped with a
+  note; `quick` mode skips the raw volume byte scan
+- **Forensic signals (M9)** — extension/content mismatch detector (magic
+  type vs filename extension with ambiguity whitelist), lightweight
+  encryption detection (encrypted ZIP entries, PDF `/Encrypt`, OLE Office
+  `EncryptedPackage`, VeraCrypt/TrueCrypt header), and interesting-file
+  rules (built-in defaults + per-case custom rules editable in Triage's
+  **Rules…** modal, optionally extended by a JSON file in `FORLITE_RULES`);
+  findings appear in Triage, Overview, and the report
+- **Case report**: Markdown, standalone HTML (inline CSS, escaped), or JSON —
+  source/volume summary, stats, LUKS status, tags, analyst notes, timeline
+  range, and triage results including mismatch, encrypted and interesting
+  files (English headings/labels; JSON keys unchanged)
+- **Overview dashboard (M8)** — `/api/overview` aggregates the case with
+  SQL `GROUP BY` queries (cached in memory and invalidated on source/tag/
+  unlock/triage/note/rules changes): KPI cards, inline SVG timeline activity
+  histogram (allocated vs deleted), top file extensions, size distribution,
+  per-volume table, largest/recent files, tags/triage summaries, locked
+  volumes, and analyst notes. Clicking items opens the preview or jumps to
+  the related tab; empty/indexing/locked states are explicit
+- **Preview inspector polish (M8)** — tag chips plus inline add-tag input in
+  the preview header, compact 3-column grouped metadata (identity/type,
+  times, full-width hashes), and a draggable horizontal splitter between
+  metadata and tabs/body (pointer + keyboard, double-click reset, persisted
+  `forlite.metaHeight`, clamped on resize)
+- **Artifacts (M9)** — **Email** list parses EML messages and iterates MBOX
+  files natively (Date, From, To, Subject, attachments, source/path); clicking
+  a row opens the preview with an **Email** tab showing headers/body/
+  attachment list. **Web** extracts Chrome/Chromium and Firefox
+  History/Downloads/Bookmarks/Search from SQLite/JSON files, reading DBs
+  through a throwaway temp copy including `-wal`/`-shm` sidecars (evidence
+  never opened directly or written); unknown schemas are skipped with notes.
+  Results are cached per case signature in `artifact_cache`
+- **Analyst notes & workspace dock (M9)** — per-node notes (schema v6 `note`
+  table, cascade-deleted with nodes) edited/deleted in the preview and
+  searchable via `/api/notes?q=`; sidebar **ANALYSIS** dock (collapsible and
+  resizable, persisted) lists notes, a case-level note (`/api/case-note`),
+  and Email/Web artifact counts linking to the Artifacts tab
+- **Case shell (M5)** — landing page with **Open case** / **New case** (title +
+  optional evidence path + Browse), resume banner, delete case without
+  touching evidence, and Close case back to landing; server can run with no
+  active case. Case endpoints: `/api/cases` (GET/POST),
+  `/api/cases/{id}/open`, `/api/cases/{id}/close`, `DELETE /api/cases/{id}`;
+  other case endpoints return a clear `no case is open` error when idle.
+- **Inspector (M6)** — `/api/fileinfo` returns full node metadata
+  (created/accessed/modified/changed times, mode, uid/gid, inode, status,
+  size) plus detected file type, MIME, category and viewer kind;
+  `/api/hash` computes SHA-256 + MD5 lazily in one streaming pass through the
+  `View` and caches results in `hash_cache` (cascade-deleted with
+  nodes). No NSRL. The right panel groups identity/type, times and hashes
+  (copy buttons, on-demand compute for big files). `/api/metadata` parses
+  PNG chunks, EXIF JPEG/TIFF, PDF info, OOXML core/app properties natively
+  and optionally enriches with system `exiftool` when installed.
+- **Preview viewers (M7)** — tabs Text | Hex | Metadata | Strings plus
+  contextual Image | Archive | Document tabs. Strings extracts printable
+  ASCII and UTF-16LE/BE with offset, encoding, min length, count/byte limits
+  and filtering. Image streams via `/api/raw` with `Content-Type` and Range
+  support (PNG/JPEG/GIF/WebP/BMP/TIFF as supported by the browser, SVG via
+  `<img>` only) with fit/100% zoom. Archive lists and previews entries from
+  zip (stored/deflate), tar, tar.gz/tgz, tar.xz/txz, tar.zst/tzst, gzip, xz
+  and zstd single members with size/entry/extraction guards; 7z, RAR and
+  encrypted zip give clear unsupported messages. Document shows PDF via the
+  browser's embedded viewer and OOXML docx (paragraphs + image list), xlsx
+  (sheet tabs + read-only table) and pptx (per-slide text); legacy
+  `.doc/.xls/.ppt` are rejected with a clear note. SQLite viewer is
+  intentionally not included.
+- **Export / download (M5)** — context menu on the Main tree offers Download
+  file / Download folder, picking a writable host folder through the
+  interactive Browse dialog (with New folder), confirming overwrite,
+  validating path components, and streaming progress over SSE.
+- **Web UI** (`forlite-server`): light, calm workbench with a two-row topbar
+  (`Forlite · case · v1.0`, text nav `Main | Overview | Timeline | Artifacts |
+  Tags | Triage | Report` and search bar with radio `File | Content | All`
+  default `File` plus a secondary **Raw scan** action), hideable Data Sources
+  sidebar via a `>`/`<` edge handle (`Ctrl/Cmd+B`, persisted), path input +
+  Browse dialog (file/folder, filter, hidden, quick locations, New folder),
+  volume tree starting fully collapsed with Name/Size/Modified columns
+  (expand/collapse all, virtualized rows, auto-reveal from search/timeline/
+  tags/triage), persistent preview pane with draggable/keyboard-resizable
+  divider (persisted width, min widths 460/300, double-click reset), metadata/
+  viewer splitter, custom right-click menu (Copy, scoped Select all, See in
+  Main, Download), interactive report from JSON, full Overview dashboard,
+  Timeline, Artifacts (Email/Web), Tags, CTF Triage with Rules modal, raw
+  scan flat table, LUKS unlock form + passphrase on add, sidebar ANALYSIS dock
+  for notes/case note/artifact shortcuts, SSE auto-refresh, and the SPA
+  embedded in the server binary. All UI copy is English.
 
-### Catatan reader native
+### Native reader notes
 
-VDI dan VMDK dibaca langsung oleh Rust (`vdi.rs`, `vmdk.rs`, teruji
-byte-for-byte terhadap raw hasil `qemu-img convert`). Semua reader filesystem
-native M2 membaca lewat abstraksi `View` (window linear di atas `Image` atau
-peta segmen LVM), jadi VDI/VMDK/raw/LVM memakai jalur yang sama tanpa
-konversi seluruh image. Cache raw sparse (`.case.cache/`) hanya dibuat untuk
-source non-raw yang perlu `fls`/`icat` (NTFS/FAT lewat TSK).
+VDI, VMDK, and qcow2 are read directly by Rust (`vdi.rs`, `vmdk.rs`,
+`qcow2.rs`, tested against `qemu-img`/`mkfs` fixtures). All native filesystem
+readers (ext4, squashfs, cpio, NTFS, FAT, exFAT) read through the `View`
+abstraction (a linear window over an `Image`, an LVM segment map, or a LUKS
+decrypted view), so formats/containers share the same path without converting
+the whole image. The sparse raw cache (`.case.cache/`) is only created for
+non-raw sources that need `fls`/`icat` as a TSK fallback (e.g. compressed
+NTFS `$DATA`, unsupported qcow2 features, E01/VHDX).
 
-Belum didukung reader native: VMDK terkompresi/streamOptimized, snapshot
-berantai, qcow2/VHDX (masih lewat Sleuth Kit), LVM multi-PV, thin pool/
-snapshot/RAID LVM.
+Not yet supported by native readers: E01, VHDX, compressed/streamOptimized
+VMDK, chained snapshots, compressed qcow2 clusters/backing files, multi-PV
+LVM, thin pools/snapshots/RAID LVM, compressed/encrypted NTFS `$DATA`, and
+NTFS `$UsnJrnl`/`$LogFile` parsing. 7z/RAR/encrypted-archive viewers,
+legacy `.doc/.xls/.ppt` parsing, and deep polyglot magic detection are also
+still open.
 
-## Pakai
+## Usage
 
-### Jalankan cepat (`./run.sh`)
+### Quick start (`./run.sh`)
 
 ```bash
-./run.sh                  # cek/install dependency, update, build jika perlu, start server
-./run.sh --port 8790 --case /tmp/case.db --no-open
-./run.sh --status         # cek server yang berjalan
-./run.sh --stop           # hentikan server dari pidfile
+./run.sh                  # check/install deps, update, build if needed, start server at the landing page
+./run.sh --port 8790 --no-open
+./run.sh --cases-dir /tmp/forlite-cases  # custom saved-cases directory
+./run.sh --case /tmp/case.db --no-open   # open one DB directly (legacy flow)
+./run.sh --status         # check the running server
+./run.sh --stop           # stop the server from the pidfile
 ```
 
-`run.sh` otomatis:
-1. memeriksa dan menginstall tool yang belum ada (Rust via rustup bila
-   `cargo` belum ada, Node.js 18+/npm lewat apt bila belum ada, tool dasar,
-   serta Sleuth Kit opsional untuk fallback E01/NTFS/FAT);
-2. menjalankan `git fetch`/`git pull --ff-only` bila ada upstream yang lebih
-   baru dan working tree bersih (`--no-update` untuk melewati);
-3. menginstall ulang dependensi npm bila `package.json`/lockfile berubah,
-   build ulang `web/dist` bila sumber frontend berubah, dan build ulang
-   binary release bila sumber Rust / `web/dist` berubah (`--rebuild` untuk
-   paksa build ulang);
-4. menjalankan `forlite-server` di background (atau `--foreground`/`-f`),
-   menunggu health-check `/api/state`, lalu menampilkan banner berisi status
-   RUNNING, URL lokal + token, path case, PID, path log, cara mengikuti log,
-   dan cara menghentikan server.
+Default cases directory: `${XDG_DATA_HOME:-$HOME/.local/share}/forlite/cases`
+(override with `--cases-dir DIR` or `FORLITE_CASES_DIR`). Without `--case`
+the server starts at the Open/New case landing page; `--case PATH` or
+`FORLITE_CASE` keeps the old direct-open behavior.
 
-Log server ditulis ke `logs/forlite.log` (bisa diubah lewat
-`FORLITE_LOG_DIR`/`FORLITE_LOG_FILE`), pid/URL ke `logs/forlite.pid` dan
-`logs/forlite.url`. `FORLITE_PORT`, `FORLITE_CASE`, dan `FORLITE_TOKEN`
-juga bisa dipakai lewat environment.
+`run.sh` automatically:
+1. checks and installs missing tools (Rust via rustup when `cargo` is absent,
+   Node.js 18+/npm via apt when missing, base tools, and optional Sleuth Kit
+   for E01/NTFS/FAT fallback);
+2. runs `git fetch`/`git pull --ff-only` when upstream has newer commits and
+   the working tree is clean (`--no-update` to skip);
+3. reinstalls npm dependencies when `package.json`/lockfile changed, rebuilds
+   `web/dist` when frontend sources changed, and rebuilds the release binaries
+   when Rust sources / `web/dist` changed (`--rebuild` to force);
+4. starts `forlite-server` in the background (or `--foreground`/`-f`), waits
+   for the `/api/cases` health check, then prints a banner with RUNNING
+   status, local URL + token, case/cases-dir, PID, log path, how to follow
+   the log, and how to stop the server.
+
+Server logs go to `logs/forlite.log` (change with `FORLITE_LOG_DIR`/
+`FORLITE_LOG_FILE`); pid/URL go to `logs/forlite.pid` and `logs/forlite.url`.
+`FORLITE_PORT`, `FORLITE_CASES_DIR`, `FORLITE_CASE`, and `FORLITE_TOKEN` are
+also read from the environment.
 
 ### CLI
 
 ```bash
 cargo build --release
 BIN=./target/release/forlite
-export FORLITE_CASE=/tmp/case.db     # atau --case <path>
+export FORLITE_CASE=/tmp/case.db     # or --case <path>
 
-$BIN add disk.ext4                    # tambah source + index + indeks teks FTS5
+$BIN add disk.ext4                    # add source + index + FTS5 text index
 $BIN add disk.vdi                     # VDI dynamic/static, native reader
 $BIN add disk.vmdk                    # VMDK sparse / descriptor
 $BIN add root.sqfs                    # squashfs (gzip/xz/lz4/zstd)
-$BIN add initramfs.cpio.gz            # cpio newc mentah/gzip/xz/zstd
-$BIN add lvm.img                      # LVM2 single-PV: tiap LV jadi volume
-$BIN add luks.img                     # terkunci (passphrase belum diberi)
-$BIN --passphrase '...' add luks.img  # langsung unlock + index (atau FORLITE_PASSPHRASE)
-$BIN --passphrase '...' unlock --volume 2   # buka volume LUKS yang terkunci
-$BIN --passphrase '...' cat --source 3 /flag.txt   # baca file di dalam LUKS
-$BIN info                             # ringkasan case (termasuk status LUKS)
-$BIN ls --path /root                  # daftar isi direktori
-$BIN ls --path /etc --deleted         # hanya file terhapus
-$BIN cat /root/flag.txt               # cetak isi file (native, tanpa icat)
-$BIN find flag                        # cari nama/path
-$BIN search flag                      # cari isi teks (FTS5, lintas source)
-$BIN search nested --source 2         # batasi satu source
+$BIN add initramfs.cpio.gz            # cpio newc raw/gzip/xz/zstd
+$BIN add lvm.img                      # LVM2 single-PV: each LV becomes a volume
+$BIN add luks.img                     # locked (no passphrase given)
+$BIN --passphrase '...' add luks.img  # unlock + index immediately (or FORLITE_PASSPHRASE)
+$BIN --passphrase '...' unlock --volume 2   # unlock a locked LUKS volume
+$BIN --passphrase '...' cat --source 3 /flag.txt   # read a file inside LUKS
+$BIN info                             # case summary (including LUKS status)
+$BIN ls --path /root                  # list a directory
+$BIN ls --path /etc --deleted         # deleted files only
+$BIN cat /root/flag.txt               # print file contents (native, no icat)
+$BIN find flag                        # search names/paths
+$BIN search flag                      # search text content (FTS5, all sources)
+$BIN search nested --source 2         # limit to one source
 $BIN timeline --from "2026-12-18" --to "2026-12-19" --deleted --dirs
 $BIN timeline --limit 500
-$BIN tag /root/flag.txt bukti         # beri tag
-$BIN tag /root/flag.txt bukti --remove
-$BIN tags                             # daftar semua tag
-$BIN tags bukti                       # tag dengan label tertentu
-$BIN grep --ctf                       # scan seluruh image: flag{, CTF{, HTB{...
-$BIN grep "password" --max 20         # pola literal apa pun
-$BIN --passphrase '...' triage         # triage CTF semua source (flag/nama/terhapus/byte)
-$BIN --passphrase '...' triage --quick # tanpa scan byte volume (cepat)
-$BIN triage --source 2 --json         # triage satu source, output JSON
-$BIN --passphrase '...' report --format html --out laporan.html
+$BIN tag /root/flag.txt evidence      # add a tag
+$BIN tag /root/flag.txt evidence --remove
+$BIN tags                             # list all tags
+$BIN tags evidence                    # tags with a specific label
+$BIN grep --ctf                       # scan the whole image: flag{, CTF{, HTB{...
+$BIN grep "password" --max 20         # any literal pattern
+$BIN carve disk.img --out /tmp/carved # carve jpg/png/pdf/zip by signature
+$BIN --passphrase '...' triage         # CTF triage across all sources
+$BIN --passphrase '...' triage --quick # skip raw volume byte scan (fast)
+$BIN triage --source 2 --json         # triage one source, JSON output
+$BIN --passphrase '...' report --format html --out report.html
 $BIN --passphrase '...' report --format md --quick
 $BIN --passphrase '...' report --format json --source 2
-$BIN add image2.vmdk                  # source kedua di case yang sama
+$BIN add image2.vmdk                  # second source in the same case
 ```
 
 ### Web UI (localhost)
 
 ```bash
-# sekali saja: build frontend (butuh Node 20+)
+# once: build the frontend (requires Node 20+)
 cd web && npm install && npm run build && cd ..
 
 cargo build --release
-./target/release/forlite-server --case /tmp/case.db
-# -> buka http://127.0.0.1:8765/?token=<acak>
+./target/release/forlite-server --cases-dir /tmp/forlite-cases
+# -> open http://127.0.0.1:8765/?token=<random> (landing: Open/New case)
+./target/release/forlite-server --case /tmp/case.db   # direct-open legacy flow
 ```
 
-- Bind hanya ke `127.0.0.1`. Semua `/api/*` butuh token sesi
-  (`x-forlite-token` atau `?token=` untuk EventSource), jadi halaman web
-  lain di browser tidak bisa membaca evidence lewat localhost.
-- `--no-open` untuk tidak membuka browser otomatis, `--port`, `--token`,
-  `--case` (atau `FORLITE_CASE`).
-- Frontend di-build ke `web/dist` lalu **disematkan ke binary**
-  `forlite-server` oleh `build.rs`; server bisa dijalankan dari direktori
-  mana pun. Kalau `web/dist` belum ada saat `cargo build`, server berisi
-  halaman placeholder.
-- Endpoint: `/api/state` (termasuk metadata/status LUKS + `key_in_memory`),
-  `/api/sources` (POST, opsional `passphrase`), `/api/unlock` (POST
-  `{volume_id, passphrase}`), `/api/dir`, `/api/tree` (semua node satu
-  volume untuk tree UI), `/api/browse` (dialog path filesystem lokal),
-  `/api/content`, `/api/search`,
-  `/api/search-content`, `/api/timeline`, `/api/tags` (GET/POST),
-  `/api/tags/{id}` (DELETE), `/api/grep` (POST), `/api/triage` (POST
-  `{source_id?, quick?}`), `/api/report` (GET `?format=md|html|json&quick=&source_id=`),
-  `/api/events` (SSE).
-- Di UI: centang **isi** di kotak cari untuk mencari isi file (FTS5); tombol
-  **Timeline**, **Tags**, **Triage**, dan **Report** di kanan atas; tag bisa
-  ditambah/hapus di panel preview file; volume LUKS terkunci menampilkan
-  kotak passphrase untuk **Buka & index**; passphrase juga bisa diisi di form
-  **Add Data Source**; hasil flag di Triage bisa diklik untuk membuka file;
-  Report bisa dipratinjau dan diunduh (HTML/unduh via blob + token).
-- Mode dev frontend: `npm run dev` (port 5173, proxy `/api` ke 8765).
+- Binds to `127.0.0.1` only. Every `/api/*` call requires the session token
+  (`x-forlite-token` header or `?token=` for EventSource, and `?token=` for
+  `/api/raw` image/PDF iframe URLs), so other web pages in the browser cannot
+  read evidence via localhost.
+- `--no-open` to skip opening the browser, `--port`, `--token`, `--case` (or
+  `FORLITE_CASE`), `--cases-dir` (or `FORLITE_CASES_DIR`, default
+  `~/.local/share/forlite/cases`).
+- The frontend builds into `web/dist` and is **embedded into the
+  `forlite-server` binary** by `build.rs`; the server can run from any
+  directory. If `web/dist` is absent at `cargo build` time, the server embeds
+  a placeholder page.
+- Endpoints: `/api/cases` (GET list/POST create), `/api/cases/{id}/open`,
+  `/api/cases/{id}/close`, `DELETE /api/cases/{id}`; `/api/state` (including
+  LUKS metadata/status + `key_in_memory`), `/api/sources` (POST, optional
+  `passphrase`), `/api/unlock` (POST `{volume_id, passphrase}`), `/api/dir`,
+  `/api/tree` (all nodes of one volume for the tree UI), `/api/browse`
+  (local filesystem path dialog with `writable`), `/api/mkdir` (new folder),
+  `/api/content`, `/api/fileinfo`, `/api/hash`, `/api/metadata`,
+  `/api/strings`, `/api/raw` (Range, Content-Type, `download`), `/api/rawslice`,
+  `/api/archive`, `/api/archive/entry`, `/api/document`, `/api/export` (POST,
+  SSE progress), `/api/search`, `/api/search-content`, `/api/timeline`,
+  `/api/tags` (GET/POST), `/api/tags/{id}` (DELETE), `/api/grep` (POST),
+  `/api/triage` (POST `{source_id?, quick?}`), `/api/report` (GET
+  `?format=md|html|json&quick=&source_id=`), `/api/overview`, `/api/notes`
+  (GET `?node_id=&q=` / POST add-or-update), `/api/notes/{id}` (DELETE),
+  `/api/rules` (GET/PUT custom interesting-file rules), `/api/case-note`
+  (GET/PUT), `/api/artifacts/email`, `/api/artifacts/email/messages`,
+  `/api/artifacts/web`, `/api/events` (SSE).
+- UI tips: choose the search mode with the radio **File | Content | All**
+  (default File) and press Enter; **Raw scan** next to it scans raw volume
+  bytes. Use **Main**, **Overview**, **Timeline**, **Artifacts**, **Tags**,
+  **Triage**, and **Report** in the second topbar row; **Close case** is in
+  the sidebar footer. Overview cards/lists jump to tabs or open the preview;
+  the sidebar **ANALYSIS** dock holds per-file notes (click to preview),
+  the case note, and Email/Web shortcuts; edit notes and add tags in the
+  preview panel; **Rules…** in the Triage toolbar edits custom interesting-
+  file rules; Email/Web lists in Artifacts open node previews (Email tab for
+  EML/MBOX files). Clicking search/timeline/tags/triage/report/raw-scan
+  results opens the right preview without changing the left panel;
+  right-click gives Copy/Select all scoped to that section, and **See in
+  Main** where applicable; in Main, file/folder rows offer **Download file** /
+  **Download folder** with a host-folder chooser. Locked LUKS volumes show a
+  passphrase box for **Unlock & index**; a passphrase can also be entered in
+  the **Add Data Source** form; the report can be previewed interactively
+  and downloaded (Markdown/HTML/JSON); the preview pane closes with `×` and
+  reopens when a file is selected; drag the preview divider, resize the
+  metadata splitter, or use arrow keys to resize them.
+- Frontend dev mode: `npm run dev` (port 5173, proxies `/api` to 8765).
 
-### Fixture uji
+### Test fixtures
 
 ```bash
-python3 scripts/mkfixture.py disk.ext4 /tmp/parts   # bikin mbr_disk.img + gpt_disk.img
-qemu-img convert -O vdi disk.ext4 disk.vdi          # fixture VDI
+python3 scripts/mkfixture.py disk.ext4 /tmp/parts   # builds mbr_disk.img + gpt_disk.img
+qemu-img convert -O vdi disk.ext4 disk.vdi          # VDI fixture
 qemu-img convert -O vmdk -o subformat=monolithicSparse disk.ext4 disk.vmdk
-mksquashfs src tree.sqfs -comp zstd                  # fixture squashfs
+mksquashfs src tree.sqfs -comp zstd                  # squashfs fixture
 (cd src && find . | cpio -o -H newc | gzip) > initramfs.cpio.gz
-# uji reader native + M2 (ext4/squashfs/cpio/LVM/FTS/timeline/tag):
+# test native readers + M2 (ext4/squashfs/cpio/LVM/FTS/timeline/tag):
 cargo test --release
 ```
 
-Test M2 (`crates/forcore/tests/m2_native.rs`) membuat fixture sendiri dengan
-`mkfs.ext4`, `debugfs`, `mksquashfs`, `cpio`, dan image LVM2 sintetis; kalau
-tool sistem tidak tersedia test di-skip. Test M3 (`crates/forcore/tests/m3.rs`)
-membangun fixture LUKS1/LUKS2 sintetis murni Rust (PBKDF2 iterasi kecil +
-payload ext4 terenkripsi), menguji unlock/index/FTS/baca file terhapus, tidak
-menyimpan passphrase di DB/WAL, triage lintas source, dan report md/html/json.
-Verifikasi tambahan dilakukan manual terhadap fixture `cryptsetup` asli dan
-UI lewat headless Chrome (tidak masuk repo).
+The M2 tests (`crates/forcore/tests/m2_native.rs`) build their own fixtures
+with `mkfs.ext4`, `debugfs`, `mksquashfs`, `cpio`, and a synthetic LVM2 image;
+if a system tool is missing, the test is skipped. The M4 tests
+(`crates/forcore/tests/m4_native.rs`) build synthetic NTFS and exFAT images in
+pure Rust (files, deleted entries, ADS, non-resident data, labels), plus FAT
+via `mkfs.fat`+mtools and qcow2+ext4 via `qemu-img`+`mkfs.ext4` (skipped when
+the tool is missing), and test carving and UTF-16 extraction. The M3 tests
+(`crates/forcore/tests/m3.rs`) build synthetic LUKS1/LUKS2 fixtures in pure
+Rust (small-iteration PBKDF2 + encrypted ext4 payload) and test
+unlock/index/FTS/reading deleted files, that no passphrase is stored in the
+DB/WAL, cross-source triage, and md/html/json reports. The M5–M7 tests
+(`crates/forcore/tests/m5_m6_m7.rs`) cover the case registry, export
+file/folder/overwrite/path-traversal, type/MIME, PNG/JPEG/PDF/OOXML metadata,
+MD5/SHA-256 + `hash_cache`, strings, zip/tar/gz/xz/zstd/tar.gz archives with
+extraction guards, OOXML/legacy documents, and the M8/M9 modules
+(`crates/forcore/tests/m9.rs`, 8 tests): Overview/triage/forensics counts,
+extension mismatch + encryption detection + interesting rules, analyst notes
+CRUD/search/cascade + artifact cache, EML/MBOX parsing and case scan, Chrome/
+Firefox SQLite/JSON parsing and case scan on a synthetic exFAT image, and
+WAL sidecar recovery from a temp copy. The UI (Overview, dock, Rules modal,
+Artifacts lists, splitter/tag chips) is verified via `tsc`/Vite build and
+endpoint smoke tests; no headless-browser test is checked into the repo.
 
-## Struktur
+## Layout
 
 ```
-crates/forcore/   image, vdi, vmdk, cache, partition (MBR/GPT), fsprobe,
-                  view (window linear + dekripsi), ext4, squashfs, cpio,
-                  compress, lvm, luks, textindex (FTS5), triage, report,
-                  db (SQLite schema v4), index, ops, scan (Aho-Corasick)
+crates/forcore/   image, vdi, vmdk, qcow2, cache, partition (MBR/GPT), fsprobe,
+                  view (linear window + decryption), ext4, squashfs, cpio,
+                  ntfs, fat, exfat, compress, carve, lvm, luks, textindex
+                  (FTS5 + UTF-16), triage, report, cases, inspect, archive,
+                  document, overview, forensics, email, web, db (SQLite
+                  schema v6), index, ops, scan (Aho-Corasick)
 crates/forcli/    binary `forlite` (CLI)
-crates/forserver/ binary `forlite-server` (axum API + SPA tertanam)
-web/              React + Vite + TypeScript SPA (dark theme)
-scripts/          generator fixture
+crates/forserver/ binary `forlite-server` (axum API + embedded SPA)
+web/              React + Vite + TypeScript SPA (light theme)
+scripts/          fixture generator
 ```
 
-Rencana: M4 — NTFS/FAT native, arsip/carver, format tambahan; lihat `PLAN.md`.
+Roadmap: M8 (Overview dashboard + preview inspector polish) and M9
+(lightweight forensic modules: mismatch/encryption/rules, analyst notes,
+email/web artifacts) are complete. Next is M10 — local MCP server for AI
+agents; Mx — desktop wrapper (Tauri), full case management, saved filters,
+progress events (paling akhir); backlog (format/forensik & ide tambahan)
+terpisah di luar milestone; see `PLAN.md`.

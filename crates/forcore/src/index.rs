@@ -102,7 +102,7 @@ pub fn index_volume(db: &mut Db, volume_id: i64, image: &Path, opts: &IndexOpts<
 
     let mut child = cmd
         .spawn()
-        .context("gagal menjalankan `fls` — pastikan Sleuth Kit terpasang di PATH")?;
+        .context("failed to run `fls` — make sure Sleuth Kit is installed in PATH")?;
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
 
@@ -167,7 +167,7 @@ pub fn index_volume(db: &mut Db, volume_id: i64, image: &Path, opts: &IndexOpts<
     stats.fls_exit = status.code().unwrap_or(-1);
     let err = err_handle.join().unwrap_or_default();
     if stats.entries == 0 && !status.success() {
-        bail!("fls gagal: {}", err.trim());
+        bail!("fls failed: {}", err.trim());
     }
     stats.elapsed_ms = t0.elapsed().as_millis();
     Ok(stats)

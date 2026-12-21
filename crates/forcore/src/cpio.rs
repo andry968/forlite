@@ -55,7 +55,7 @@ fn load_stream(view: &View<'_>) -> Result<Vec<u8>> {
         bail!("cpio: volume {} byte terlalu besar", view.size);
     }
     let mut data = vec![0u8; view.size as usize];
-    view.read_exact(0, &mut data).context("cpio: gagal membaca volume")?;
+    view.read_exact(0, &mut data).context("cpio: failed to read volume")?;
     if has_magic(&data) {
         return Ok(data);
     }
@@ -64,7 +64,7 @@ fn load_stream(view: &View<'_>) -> Result<Vec<u8>> {
             return Ok(dec);
         }
     }
-    bail!("cpio: magic tidak dikenali")
+    bail!("cpio: unrecognized magic")
 }
 
 fn parse(data: &[u8]) -> Result<Vec<RawEntry>> {
@@ -76,10 +76,10 @@ fn parse(data: &[u8]) -> Result<Vec<RawEntry>> {
         }
         let h = &data[pos..pos + 110];
         if !has_magic(h) {
-            bail!("cpio: header rusak di offset {pos}");
+            bail!("cpio: corrupt header at offset {pos}");
         }
         let get = |a: usize, b: usize| -> Result<u64> {
-            hex(&h[a..b]).with_context(|| format!("cpio: field hex rusak di offset {pos}"))
+            hex(&h[a..b]).with_context(|| format!("cpio: corrupt hex field at offset {pos}"))
         };
         let ino = get(6, 14)? as u32;
         let mode = get(14, 22)? as u32;
@@ -89,7 +89,7 @@ fn parse(data: &[u8]) -> Result<Vec<RawEntry>> {
         let size = get(54, 62)? as usize;
         let namesize = get(94, 102)? as usize;
         if namesize == 0 || pos + 110 + namesize > data.len() {
-            bail!("cpio: namesize tidak valid di offset {pos}");
+            bail!("cpio: invalid namesize at offset {pos}");
         }
         let name_raw = &data[pos + 110..pos + 110 + namesize];
         let name_end = name_raw.iter().position(|&c| c == 0).unwrap_or(name_raw.len());
@@ -99,7 +99,7 @@ fn parse(data: &[u8]) -> Result<Vec<RawEntry>> {
             break;
         }
         if data_off + size > data.len() {
-            bail!("cpio: data terpotong untuk {name}");
+            bail!("cpio: truncated data for {name}");
         }
         out.push(RawEntry {
             ino,

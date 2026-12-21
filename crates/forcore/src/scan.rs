@@ -61,7 +61,7 @@ impl ScanReport {
 
 pub fn scan(path: &Path, patterns: &[Vec<u8>], opts: &ScanOpts) -> Result<ScanReport> {
     let t0 = Instant::now();
-    let file = File::open(path).with_context(|| format!("tidak bisa membuka {}", path.display()))?;
+    let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let size = file.metadata()?.len();
     if size == 0 {
         return Ok(ScanReport {

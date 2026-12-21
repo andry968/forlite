@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIR: u8 = 2;
@@ -78,6 +78,30 @@ CREATE INDEX IF NOT EXISTS node_inode ON node(volume_id, inode);
 CREATE INDEX IF NOT EXISTS node_mtime ON node(volume_id, mtime);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(path, content, tokenize='unicode61');
+
+CREATE TABLE IF NOT EXISTS hash_cache (
+  node_id     INTEGER PRIMARY KEY REFERENCES node(id) ON DELETE CASCADE,
+  size        INTEGER NOT NULL,
+  sha256      TEXT    NOT NULL,
+  md5         TEXT    NOT NULL,
+  computed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS note (
+  id         INTEGER PRIMARY KEY,
+  node_id    INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  body       TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS note_node ON note(node_id);
+
+CREATE TABLE IF NOT EXISTS artifact_cache (
+  kind       TEXT PRIMARY KEY,
+  sig        TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone)]
@@ -141,8 +165,20 @@ pub struct NodeRec {
     pub mode: u32,
     pub uid: i64,
     pub gid: i64,
+    pub atime: i64,
     pub mtime: i64,
+    pub ctime: i64,
+    pub crtime: i64,
     pub deleted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HashCacheRec {
+    pub node_id: i64,
+    pub size: i64,
+    pub sha256: String,
+    pub md5: String,
+    pub computed_at: i64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -185,6 +221,29 @@ pub struct TimelineRow {
 }
 
 #[derive(Debug, Clone)]
+pub struct NoteRec {
+    pub id: i64,
+    pub node_id: i64,
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NoteView {
+    pub id: i64,
+    pub node_id: i64,
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub path: String,
+    pub name: String,
+    pub volume_id: i64,
+    pub source_id: i64,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct TagView {
     pub id: i64,
     pub node_id: i64,
@@ -205,10 +264,10 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
-                .with_context(|| format!("tidak bisa membuat direktori {}", dir.display()))?;
+                .with_context(|| format!("cannot create directory {}", dir.display()))?;
         }
         let conn = Connection::open(path)
-            .with_context(|| format!("tidak bisa membuka case {}", path.display()))?;
+                            .with_context(|| format!("cannot open case {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -225,6 +284,57 @@ impl Db {
             params![SCHEMA_VERSION.to_string()],
         )?;
         Ok(db)
+    }
+
+    pub fn get_meta(&self, k: &str) -> Result<Option<String>> {
+        let v = self
+            .conn
+            .query_row("SELECT v FROM meta WHERE k=?1", params![k], |r| r.get(0))
+            .optional()?;
+        Ok(v)
+    }
+
+    pub fn set_meta(&self, k: &str, v: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES(?1, ?2)",
+            params![k, v],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_hash_cache(&self, node_id: i64) -> Result<Option<HashCacheRec>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT node_id, size, sha256, md5, computed_at FROM hash_cache WHERE node_id=?1",
+                params![node_id],
+                |r| {
+                    Ok(HashCacheRec {
+                        node_id: r.get(0)?,
+                        size: r.get(1)?,
+                        sha256: r.get(2)?,
+                        md5: r.get(3)?,
+                        computed_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn put_hash_cache(
+        &self,
+        node_id: i64,
+        size: i64,
+        sha256: &str,
+        md5: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO hash_cache(node_id, size, sha256, md5, computed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![node_id, size, sha256, md5, now_secs()],
+        )?;
+        Ok(())
     }
 
     pub fn add_source(&self, path: &str, format: &str, size: i64) -> Result<i64> {
@@ -398,10 +508,7 @@ impl Db {
         limit: usize,
         deleted: Option<bool>,
     ) -> Result<Vec<NodeRec>> {
-        let mut sql = String::from(
-            "SELECT id, inode, name, path, kind, size, mode, uid, gid, mtime, deleted
-             FROM node WHERE volume_id=?1 AND parent_path=?2",
-        );
+        let mut sql = format!("SELECT {NODE_COLS} FROM node WHERE volume_id=?1 AND parent_path=?2");
         if let Some(d) = deleted {
             sql.push_str(if d {
                 " AND deleted=1"
@@ -411,45 +518,16 @@ impl Db {
         }
         sql.push_str(" ORDER BY kind DESC, name COLLATE NOCASE LIMIT ?3");
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![volume_id, parent_path, limit as i64], |r| {
-            Ok(NodeRec {
-                id: r.get(0)?,
-                inode: r.get(1)?,
-                name: r.get(2)?,
-                path: r.get(3)?,
-                kind: r.get(4)?,
-                size: r.get(5)?,
-                mode: r.get(6)?,
-                uid: r.get(7)?,
-                gid: r.get(8)?,
-                mtime: r.get(9)?,
-                deleted: r.get::<_, i64>(10)? != 0,
-            })
-        })?;
+        let rows = stmt.query_map(params![volume_id, parent_path, limit as i64], node_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn find_path(&self, volume_id: i64, path: &str) -> Result<Option<NodeRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, inode, name, path, kind, size, mode, uid, gid, mtime, deleted
-             FROM node WHERE volume_id=?1 AND path=?2 LIMIT 1",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {NODE_COLS} FROM node WHERE volume_id=?1 AND path=?2 LIMIT 1"
+        ))?;
         let row = stmt
-            .query_row(params![volume_id, path], |r| {
-                Ok(NodeRec {
-                    id: r.get(0)?,
-                    inode: r.get(1)?,
-                    name: r.get(2)?,
-                    path: r.get(3)?,
-                    kind: r.get(4)?,
-                    size: r.get(5)?,
-                    mode: r.get(6)?,
-                    uid: r.get(7)?,
-                    gid: r.get(8)?,
-                    mtime: r.get(9)?,
-                    deleted: r.get::<_, i64>(10)? != 0,
-                })
-            })
+            .query_row(params![volume_id, path], node_from_row)
             .optional()?;
         Ok(row)
     }
@@ -457,26 +535,11 @@ impl Db {
     /// Pencarian nama/path (M0: substring; M2 pindah ke FTS5).
     pub fn search_paths(&self, volume_id: i64, needle: &str, limit: usize) -> Result<Vec<NodeRec>> {
         let pat = format!("%{}%", needle);
-        let mut stmt = self.conn.prepare(
-            "SELECT id, inode, name, path, kind, size, mode, uid, gid, mtime, deleted
-             FROM node WHERE volume_id=?1 AND path LIKE ?2 ESCAPE '\\'
-             ORDER BY size DESC LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![volume_id, pat, limit as i64], |r| {
-            Ok(NodeRec {
-                id: r.get(0)?,
-                inode: r.get(1)?,
-                name: r.get(2)?,
-                path: r.get(3)?,
-                kind: r.get(4)?,
-                size: r.get(5)?,
-                mode: r.get(6)?,
-                uid: r.get(7)?,
-                gid: r.get(8)?,
-                mtime: r.get(9)?,
-                deleted: r.get::<_, i64>(10)? != 0,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {NODE_COLS} FROM node WHERE volume_id=?1 AND path LIKE ?2 ESCAPE '\\'
+             ORDER BY size DESC LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![volume_id, pat, limit as i64], node_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -502,50 +565,18 @@ impl Db {
     }
 
     pub fn node_by_id(&self, id: i64) -> Result<Option<NodeRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, inode, name, path, kind, size, mode, uid, gid, mtime, deleted
-             FROM node WHERE id=?1",
-        )?;
-        let row = stmt
-            .query_row(params![id], |r| {
-                Ok(NodeRec {
-                    id: r.get(0)?,
-                    inode: r.get(1)?,
-                    name: r.get(2)?,
-                    path: r.get(3)?,
-                    kind: r.get(4)?,
-                    size: r.get(5)?,
-                    mode: r.get(6)?,
-                    uid: r.get(7)?,
-                    gid: r.get(8)?,
-                    mtime: r.get(9)?,
-                    deleted: r.get::<_, i64>(10)? != 0,
-                })
-            })
-            .optional()?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {NODE_COLS} FROM node WHERE id=?1"))?;
+        let row = stmt.query_row(params![id], node_from_row).optional()?;
         Ok(row)
     }
 
     pub fn nodes_for_volume(&self, volume_id: i64) -> Result<Vec<NodeRec>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, inode, name, path, kind, size, mode, uid, gid, mtime, deleted
-             FROM node WHERE volume_id=?1 ORDER BY id",
-        )?;
-        let rows = stmt.query_map(params![volume_id], |r| {
-            Ok(NodeRec {
-                id: r.get(0)?,
-                inode: r.get(1)?,
-                name: r.get(2)?,
-                path: r.get(3)?,
-                kind: r.get(4)?,
-                size: r.get(5)?,
-                mode: r.get(6)?,
-                uid: r.get(7)?,
-                gid: r.get(8)?,
-                mtime: r.get(9)?,
-                deleted: r.get::<_, i64>(10)? != 0,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {NODE_COLS} FROM node WHERE volume_id=?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![volume_id], node_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -583,7 +614,8 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<ContentHit>> {
         let mut stmt = self.conn.prepare(
-            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid, n.mtime, n.deleted,
+            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted,
                     n.volume_id, v.source_id,
                     snippet(node_fts, 1, '[', ']', '…', 12)
              FROM node_fts
@@ -595,22 +627,10 @@ impl Db {
         )?;
         let rows = stmt.query_map(params![match_query, volume_id, limit as i64], |r| {
             Ok(ContentHit {
-                node: NodeRec {
-                    id: r.get(0)?,
-                    inode: r.get(1)?,
-                    name: r.get(2)?,
-                    path: r.get(3)?,
-                    kind: r.get(4)?,
-                    size: r.get(5)?,
-                    mode: r.get(6)?,
-                    uid: r.get(7)?,
-                    gid: r.get(8)?,
-                    mtime: r.get(9)?,
-                    deleted: r.get::<_, i64>(10)? != 0,
-                },
-                volume_id: r.get(11)?,
-                source_id: r.get(12)?,
-                snippet: r.get(13)?,
+                node: node_from_row(r)?,
+                volume_id: r.get(14)?,
+                source_id: r.get(15)?,
+                snippet: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -765,6 +785,156 @@ impl Db {
     pub fn nodes_by_tag(&self, label: &str, limit: usize) -> Result<Vec<TagView>> {
         self.tag_select("WHERE t.label = ?1", Some(limit as i64), &[&label.trim()])
     }
+
+    // ---------- Analyst notes (M9) ----------
+
+    pub fn notes_for_node(&self, node_id: i64) -> Result<Vec<NoteRec>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, node_id, body, created_at, updated_at FROM note WHERE node_id=?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![node_id], |r| {
+            Ok(NoteRec {
+                id: r.get(0)?,
+                node_id: r.get(1)?,
+                body: r.get(2)?,
+                created_at: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn note_select(&self, where_clause: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<NoteView>> {
+        let sql = format!(
+            "SELECT t.id, t.node_id, t.body, t.created_at, t.updated_at, n.path, n.name, n.volume_id, v.source_id, n.deleted
+             FROM note t JOIN node n ON n.id = t.node_id JOIN volume v ON v.id = n.volume_id
+             {where_clause} ORDER BY t.updated_at DESC, t.id DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(p, |r| {
+            Ok(NoteView {
+                id: r.get(0)?,
+                node_id: r.get(1)?,
+                body: r.get(2)?,
+                created_at: r.get(3)?,
+                updated_at: r.get(4)?,
+                path: r.get(5)?,
+                name: r.get(6)?,
+                volume_id: r.get(7)?,
+                source_id: r.get(8)?,
+                deleted: r.get::<_, i64>(9)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn all_notes(&self) -> Result<Vec<NoteView>> {
+        self.note_select("", &[])
+    }
+
+    pub fn add_note(&self, node_id: i64, body: &str) -> Result<i64> {
+        let now = now_secs();
+        self.conn.execute(
+            "INSERT INTO note(node_id, body, created_at, updated_at) VALUES(?1, ?2, ?3, ?3)",
+            params![node_id, body, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn update_note(&self, id: i64, body: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE note SET body=?2, updated_at=?3 WHERE id=?1",
+            params![id, body, now_secs()],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_note(&self, id: i64) -> Result<usize> {
+        let n = self.conn.execute("DELETE FROM note WHERE id=?1", params![id])?;
+        Ok(n)
+    }
+
+    /// Cari catatan (body atau path) untuk pencarian teks case-wide.
+    pub fn search_notes(&self, needle: &str, limit: usize) -> Result<Vec<NoteView>> {
+        let pat = format!("%{}%", needle);
+        self.note_select(
+            "WHERE t.body LIKE ?1 OR n.path LIKE ?1",
+            &[&pat],
+        )
+        .map(|mut v| {
+            v.truncate(limit);
+            v
+        })
+    }
+
+    // ---------- Artifact cache (M9) ----------
+
+    pub fn artifact_get(&self, kind: &str, sig: &str) -> Result<Option<String>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT data FROM artifact_cache WHERE kind=?1 AND sig=?2",
+                params![kind, sig],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn artifact_put(&self, kind: &str, sig: &str, data: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO artifact_cache(kind, sig, data, created_at) VALUES(?1,?2,?3,?4)",
+            params![kind, sig, data, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    pub fn artifact_clear(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM artifact_cache", [])?;
+        Ok(())
+    }
+
+    /// Signature ringan data case (dipakai untuk invalidasi cache artefak).
+    pub fn artifact_sig(&self) -> Result<String> {
+        let row = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM source), (SELECT COALESCE(SUM(id),0) FROM source),
+                    (SELECT COUNT(*) FROM node), (SELECT COALESCE(SUM(id),0) FROM node),
+                    (SELECT COUNT(*) FROM volume WHERE fs_type != 'luks')",
+            [],
+            |r| {
+                Ok(format!(
+                    "{}:{}:{}:{}:{}",
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?
+                ))
+            },
+        )?;
+        Ok(row)
+    }
+}
+
+const NODE_COLS: &str = "id, inode, name, path, kind, size, mode, uid, gid, atime, mtime, ctime, crtime, deleted";
+
+fn node_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<NodeRec> {
+    Ok(NodeRec {
+        id: r.get(0)?,
+        inode: r.get(1)?,
+        name: r.get(2)?,
+        path: r.get(3)?,
+        kind: r.get(4)?,
+        size: r.get(5)?,
+        mode: r.get(6)?,
+        uid: r.get(7)?,
+        gid: r.get(8)?,
+        atime: r.get(9)?,
+        mtime: r.get(10)?,
+        ctime: r.get(11)?,
+        crtime: r.get(12)?,
+        deleted: r.get::<_, i64>(13)? != 0,
+    })
 }
 
 fn ensure_column(conn: &Connection, table: &str, col: &str, decl: &str) -> Result<()> {

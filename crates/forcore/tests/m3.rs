@@ -334,7 +334,7 @@ fn luks1_luks2_unlock_index_fts_read_no_secret_in_db() {
         // Source 1: LUKS1 ditambah tanpa passphrase -> terkunci.
         let s1 = ops::add_source(&mut db, &luks1, &case).unwrap();
         assert!(
-            s1.logs.iter().any(|l| l.contains("terkunci")),
+            s1.logs.iter().any(|l| l.contains("locked")),
             "{:?}",
             s1.logs
         );
@@ -492,7 +492,7 @@ fn triage_cross_source_and_report() {
     .unwrap();
     // Source LUKS terkunci (tanpa passphrase) -> harus dilewati dengan catatan.
     let s_locked = ops::add_source(&mut db, &luks_locked_img, &case).unwrap();
-    assert!(s_locked.logs.iter().any(|l| l.contains("terkunci")));
+    assert!(s_locked.logs.iter().any(|l| l.contains("locked")));
 
     let mut keys: HashMap<i64, std::sync::Arc<CryptCtx>> = HashMap::new();
     for (vid, ctx) in &s_luks.unlocked {
@@ -503,12 +503,13 @@ fn triage_cross_source_and_report() {
         quick: false,
         passphrase: None,
         keys: keys.clone(),
-    };
+        rules: None,
+};
     let rep = triage::run(&db, &opts).unwrap();
     assert!(rep.stats.volumes_scanned >= 3);
     assert!(rep.stats.volumes_skipped >= 1, "LUKS terkunci dilewati");
     assert!(
-        rep.notes.iter().any(|n| n.contains("LUKS terkunci")),
+        rep.notes.iter().any(|n| n.contains("LUKS locked")),
         "{:?}",
         rep.notes
     );
@@ -581,7 +582,8 @@ fn triage_cross_source_and_report() {
         quick: true,
         passphrase: None,
         keys,
-    };
+        rules: None,
+};
     let qrep = triage::run(&db, &quick_opts).unwrap();
     assert_eq!(qrep.stats.bytes_raw_scanned, 0);
     assert!(!qrep
@@ -600,7 +602,8 @@ fn triage_cross_source_and_report() {
         quick: false,
         passphrase: None,
         keys: HashMap::new(),
-    };
+        rules: None,
+};
     let rrep = triage::run(&db, &only_raw).unwrap();
     assert!(rrep.flags.iter().all(|f| f.source_id == s_raw.source_id));
     assert!(rrep
@@ -621,18 +624,18 @@ fn triage_cross_source_and_report() {
     assert!(cr.timeline.dated_files > 0);
 
     let md = report::render_markdown(&cr);
-    assert!(md.contains("# Laporan Case forlite"));
+    assert!(md.contains("# Forlite Case Report"));
     assert!(md.contains("flag{file_content_flag}"));
     assert!(md.contains("flag{raw_byte_volume}"));
-    assert!(md.contains("## Triage CTF"));
+    assert!(md.contains("## CTF Triage"));
     assert!(md.contains("LUKS"));
-    assert!(md.contains("terkunci"));
-    assert!(md.contains("Catatan"));
+    assert!(md.contains("locked"));
+    assert!(md.contains("Notes"));
 
     let html = report::render_html(&cr);
     assert!(html.starts_with("<!doctype html>"));
     assert!(html.contains("flag{file_content_flag}"));
-    assert!(html.contains("Triage CTF"));
+    assert!(html.contains("CTF Triage"));
     assert!(html.contains("</html>"));
 
     let js = report::render_json(&cr).unwrap();
@@ -658,5 +661,6 @@ fn qrep_opts_quick(_rep: &triage::TriageReport) -> TriageOpts {
         quick: true,
         passphrase: None,
         keys: HashMap::new(),
-    }
+        rules: None,
+}
 }

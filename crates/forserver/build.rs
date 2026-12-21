@@ -62,11 +62,11 @@ fn main() {
         }
     } else {
         eprintln!(
-            "cargo:warning=web/dist belum ada; server memakai halaman placeholder. Jalankan `npm run build` di web/."
+            "cargo:warning=web/dist is missing; server uses a placeholder page. Run `npm run build` in web/."
         );
         files.push((
             "index.html".into(),
-            b"<!doctype html><html><body style=\"font-family:system-ui;background:#0d1117;color:#dbe4f0;padding:40px\"><h2>forlite</h2><p>Frontend belum di-build. Jalankan <code>npm install &amp;&amp; npm run build</code> di direktori <code>web/</code>, lalu build ulang server.</p></body></html>".to_vec(),
+            b"<!doctype html><html><body style=\"font-family:system-ui;background:#f5f6f8;color:#1f2937;padding:40px\"><h2>Forlite</h2><p>The frontend is not built yet. Run <code>npm install &amp;&amp; npm run build</code> in the <code>web/</code> directory, then rebuild the server.</p></body></html>".to_vec(),
         ));
     }
 

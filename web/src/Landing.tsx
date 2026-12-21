@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, type CaseInfo, type CaseList } from "./api";
+import { BrowseDialog } from "./BrowseDialog";
+import { FolderIcon, fmtDate, fmtSize } from "./util";
+
+type View = "home" | "new" | "open";
+
+export function Landing({ onEnter }: { onEnter: () => void }) {
+  const [view, setView] = useState<View>("home");
+  const [list, setList] = useState<CaseList | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [title, setTitle] = useState("");
+  const [path, setPath] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const r = await api<CaseList>("/api/cases");
+      setList(r);
+    } catch (e) {
+      setError(String(e).replace(/^Error:\s*/, ""));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh, view]);
+
+  const createCase = async () => {
+    if (!title.trim()) {
+      setError("Case name is required");
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    try {
+      const body: Record<string, unknown> = { title: title.trim(), path: path.trim() };
+      if (passphrase) body.passphrase = passphrase;
+      await api("/api/cases", { method: "POST", body: JSON.stringify(body) });
+      setPassphrase("");
+      onEnter();
+    } catch (e) {
+      setError(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const openCase = async (id: string) => {
+    setOpeningId(id);
+    setError(null);
+    try {
+      await api(`/api/cases/${encodeURIComponent(id)}/open`, { method: "POST" });
+      onEnter();
+    } catch (e) {
+      setError(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setOpeningId(null);
+    }
+  };
+
+  const deleteCase = async (c: CaseInfo) => {
+    if (!window.confirm(`Delete saved case "${c.title}"? Evidence files are not touched.`)) return;
+    try {
+      await api(`/api/cases/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+      await refresh();
+    } catch (e) {
+      setError(String(e).replace(/^Error:\s*/, ""));
+    }
+  };
+
+  const renderList = () => {
+    if (loading) return <div className="muted pad">Loading saved cases…</div>;
+    if (!list || list.cases.length === 0) {
+      return <div className="muted pad">No saved cases yet. Create a new case to start.</div>;
+    }
+    return (
+      <div className="case-list">
+        {list.cases.map((c) => (
+          <div key={c.id} className="case-card">
+            <div className="case-card-main">
+              <div className="case-card-title">
+                <FolderIcon />
+                <span title={c.title}>{c.title}</span>
+                {list.active === c.id && <span className="btag">open</span>}
+              </div>
+              <div className="case-card-meta mono">
+                {c.source_count} {c.source_count === 1 ? "evidence source" : "evidence sources"} · modified{" "}
+                {fmtDate(c.updated_at)}
+              </div>
+            </div>
+            <div className="case-card-actions">
+              <button
+                className="btn btn-primary small"
+                disabled={openingId !== null}
+                onClick={() => void openCase(c.id)}
+              >
+                {openingId === c.id ? "Opening…" : "Open"}
+              </button>
+              <button
+                className="btn small"
+                disabled={list.active === c.id || openingId !== null}
+                title={list.active === c.id ? "Close the case before deleting it" : "Delete this saved case"}
+                onClick={() => void deleteCase(c)}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <div className="landing">
+      <div className="landing-top">
+        <div className="brand landing-brand">
+          <span className="brand-mark" aria-hidden="true">◈</span> Forlite
+        </div>
+      </div>
+
+      {error && (
+        <div className="landing-error" role="alert" onClick={() => setError(null)} title="Click to dismiss">
+          {error}
+        </div>
+      )}
+
+      {view === "home" && (
+        <div className="landing-body">
+          <h1 className="landing-title">Choose a case</h1>
+          <p className="landing-sub">
+            Start a new case with an evidence image, or reopen a saved case. No host step, no wizard.
+          </p>
+          {list?.active && list.active_title && (
+            <div className="resume-banner">
+              <div>
+                <b>Current case open:</b> {list.active_title}
+              </div>
+              <button className="btn btn-primary" onClick={onEnter}>
+                Resume case
+              </button>
+            </div>
+          )}
+          <div className="landing-choices">
+            <button className="landing-choice" onClick={() => setView("new")}>
+              <div className="choice-title">New case</div>
+              <div className="choice-desc muted">Name the case, pick an evidence image, and start indexing immediately.</div>
+            </button>
+            <button className="landing-choice" onClick={() => setView("open")}>
+              <div className="choice-title">Open case</div>
+              <div className="choice-desc muted">
+                {list ? `${list.cases.length} saved ${list.cases.length === 1 ? "case" : "cases"} in the cases folder` : "Browse saved cases"}
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {view === "new" && (
+        <div className="landing-body">
+          <div className="landing-head-row">
+            <button className="btn small" onClick={() => setView("home")}>
+              ← Back
+            </button>
+            <h1 className="landing-title">New case</h1>
+          </div>
+          <div className="newcase-form">
+            <label className="field">
+              <span>Case name</span>
+              <input
+                className="input"
+                placeholder="e.g. CTF challenge / laptop disk"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                disabled={creating}
+                autoFocus
+              />
+            </label>
+            <label className="field">
+              <span>Evidence image path (optional)</span>
+              <div className="path-pick-row">
+                <input
+                  className="input mono"
+                  placeholder="/path/to/image.img"
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                  disabled={creating}
+                />
+                <button className="btn browse-btn" onClick={() => setBrowseOpen(true)} disabled={creating}>
+                  Browse…
+                </button>
+              </div>
+            </label>
+            <label className="field">
+              <span>LUKS passphrase (optional)</span>
+              <input
+                className="input"
+                type="password"
+                placeholder="Only if the image has a LUKS volume to unlock now"
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                disabled={creating}
+              />
+            </label>
+            <div className="newcase-actions">
+              <button className="btn" onClick={() => setView("home")} disabled={creating}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={() => void createCase()} disabled={creating}>
+                {creating ? "Creating & indexing…" : "Create case"}
+              </button>
+            </div>
+            <p className="muted small">
+              The case file lists no evidence writes; all images stay read-only. Passwords are kept in memory only.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {view === "open" && (
+        <div className="landing-body">
+          <div className="landing-head-row">
+            <button className="btn small" onClick={() => setView("home")}>
+              ← Back
+            </button>
+            <h1 className="landing-title">Open case</h1>
+            <div className="spacer" />
+            <button className="btn small" onClick={() => void refresh()}>
+              Refresh
+            </button>
+          </div>
+          {renderList()}
+        </div>
+      )}
+
+      {browseOpen && (
+        <BrowseDialog
+          initialPath={path}
+          onClose={() => setBrowseOpen(false)}
+          onPick={(p) => {
+            setPath(p);
+            setBrowseOpen(false);
+          }}
+        />
+      )}
+      <div className="landing-foot muted small">
+        Forlite · local 127.0.0.1 · evidence is read-only · {fmtSize(0) === "0 B" ? "" : ""}
+      </div>
+    </div>
+  );
+}

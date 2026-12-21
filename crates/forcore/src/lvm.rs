@@ -119,7 +119,7 @@ impl<'a> Parser<'a> {
             self.i += 1;
         }
         if self.i >= self.b.len() {
-            bail!("lvm: string tidak ditutup");
+            bail!("lvm: unterminated string");
         }
         let s = String::from_utf8_lossy(&self.b[start..self.i]).to_string();
         self.i += 1;
@@ -148,7 +148,7 @@ impl<'a> Parser<'a> {
             }
             Some(c) if c.is_ascii_digit() || c == b'-' => {
                 let w = self.word()?;
-                let n: i64 = w.parse().with_context(|| format!("lvm: angka rusak `{w}`"))?;
+                let n: i64 = w.parse().with_context(|| format!("lvm: bad number `{w}`"))?;
                 Ok(Val::Int(n))
             }
             Some(_) => Ok(Val::Str(self.word()?)),
@@ -162,7 +162,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.peek().is_none() {
-                bail!("lvm: peta tidak ditutup");
+                bail!("lvm: unterminated map");
             }
             let key = if self.peek() == Some(b'"') {
                 self.string()?
@@ -219,7 +219,7 @@ struct Locn {
 fn find_label(view: &View<'_>) -> Result<Vec<u8>> {
     let n = (view.size as usize).min(LABEL_SCAN);
     let mut buf = vec![0u8; n];
-    view.read_exact(0, &mut buf).context("lvm: gagal membaca label")?;
+    view.read_exact(0, &mut buf).context("lvm: failed to read label")?;
     let mut sector = None;
     let mut off = 0usize;
     while off + 512 <= buf.len() {
@@ -230,7 +230,7 @@ fn find_label(view: &View<'_>) -> Result<Vec<u8>> {
         off += 512;
     }
     let Some(off) = sector else {
-        bail!("lvm: label LABELONE tidak ditemukan");
+        bail!("lvm: LABELONE not found");
     };
     let sector = buf[off..off + 512].to_vec();
     let _ = sector;
@@ -243,7 +243,7 @@ fn parse_meta(vg: &[(String, Val)], pv_uuid: &str) -> Result<Vec<LvInfo>> {
         .iter()
         .find(|(_, v)| v.get("physical_volumes").is_some())
         .map(|(k, v)| (k.clone(), v))
-        .context("lvm: tidak ada VG di metadata")?;
+        .context("lvm: no VG in metadata")?;
     let extent_size = vgmap
         .get("extent_size")
         .and_then(|v| v.as_int())
@@ -383,14 +383,14 @@ pub fn logical_volumes(_img: &Image, view: &View<'_>) -> Result<Vec<LvInfo>> {
     let lab = &buf[label_off..label_off + 512];
     if &lab[24..32] != b"LVM2 001" {
         bail!(
-            "lvm: tipe label bukan LVM2 001 ({:?})",
+            "lvm: label type is not LVM2 001 ({:?})",
             String::from_utf8_lossy(&lab[24..32])
         );
     }
     let offset_xl = le32(lab, 20) as usize;
     let ph_off = label_off + offset_xl;
     if ph_off + 40 > buf.len() {
-        bail!("lvm: pv_header di luar label");
+        bail!("lvm: pv_header is outside the label");
     }
     let ph = &buf[ph_off..];
     let pv_uuid = String::from_utf8_lossy(&ph[..32])
@@ -418,7 +418,7 @@ pub fn logical_volumes(_img: &Image, view: &View<'_>) -> Result<Vec<LvInfo>> {
         metas.push(Locn { offset: off, size });
     }
     if metas.is_empty() {
-        bail!("lvm: PV tidak punya metadata area");
+        bail!("lvm: PV has no metadata area");
     }
     for mda in &metas {
         if mda.offset + 512 > view.size || mda.size < 512 {
@@ -457,7 +457,7 @@ pub fn logical_volumes(_img: &Image, view: &View<'_>) -> Result<Vec<LvInfo>> {
                 continue;
             }
             let mut parser = Parser::new(&text);
-            let vg = parser.root().context("lvm: parse metadata VG gagal")?;
+            let vg = parser.root().context("lvm: failed to parse VG metadata")?;
             let lvs = parse_meta(&vg, &pv_uuid)?;
             if !lvs.is_empty() {
                 return Ok(lvs);
@@ -465,5 +465,5 @@ pub fn logical_volumes(_img: &Image, view: &View<'_>) -> Result<Vec<LvInfo>> {
         }
     }
     let _ = le16(&buf, 0);
-    bail!("lvm: tidak menemukan metadata VG yang valid")
+    bail!("lvm: no valid VG metadata found")
 }

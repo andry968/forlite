@@ -1,18 +1,19 @@
-//! Server HTTP lokal untuk forlite: API JSON + SPA statis.
+//! Local HTTP server for forlite: JSON API + embedded SPA.
 //!
-//! Keamanan: bind 127.0.0.1 saja, dan semua /api/* butuh token sesi
-//! (header `x-forlite-token` atau query `?token=`). Ini mencegah halaman web
-//! lain di browser melakukan DNS-rebinding dan membaca evidence.
+//! Security: binds to 127.0.0.1 only, and every /api/* call requires the
+//! session token (`x-forlite-token` header or `?token=` query). M5 adds a
+//! case store: the server can run with no active case and show the
+//! Open/New case landing page.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Query, Request, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -20,8 +21,16 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use clap::Parser;
+use forcore::archive;
+use forcore::cases;
 use forcore::db::{Db, NodeRec};
+use forcore::document;
+use forcore::email;
+use forcore::forensics;
+use forcore::inspect;
 use forcore::luks::CryptCtx;
+use forcore::overview;
+use forcore::web;
 use forcore::scan::{scan, ScanOpts};
 use forcore::{ops, report, triage};
 use serde::Deserialize;
@@ -37,27 +46,43 @@ mod assets {
 #[derive(Parser, Clone)]
 #[command(name = "forlite-server", version)]
 struct Args {
-    /// Path file case (.db)
-    #[arg(long, env = "FORLITE_CASE", default_value = "case.db")]
-    case: PathBuf,
+    /// Optional direct case file (.db). When omitted, the server starts at the
+    /// Open/New case landing page and uses `--cases-dir` for saved cases.
+    #[arg(long, env = "FORLITE_CASE")]
+    case: Option<PathBuf>,
+    /// Directory where saved cases live (one `<id>.db` per case).
+    #[arg(long, env = "FORLITE_CASES_DIR")]
+    cases_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 8765)]
     port: u16,
-    /// Token sesi. Default: acak dari /dev/urandom.
+    /// Session token. Default: random from /dev/urandom.
     #[arg(long)]
     token: Option<String>,
-    /// Jangan buka browser otomatis.
+    /// Do not open the browser automatically.
     #[arg(long)]
     no_open: bool,
 }
 
+struct ActiveCase {
+    id: Option<String>,
+    title: String,
+    path: PathBuf,
+    db: Db,
+    /// LUKS keys per volume, memory only (lost when the case closes or the
+    /// server stops).
+    keys: HashMap<i64, Arc<CryptCtx>>,
+    /// Cached `/api/overview` payload; cleared on any case mutation.
+    overview_cache: Option<Value>,
+    /// Last triage report run in this case (shown by Overview / Report).
+    last_triage: Option<triage::TriageReport>,
+}
+
 #[derive(Clone)]
 struct App {
-    db: Arc<Mutex<Db>>,
-    case_path: PathBuf,
+    cases_dir: PathBuf,
+    active: Arc<Mutex<Option<ActiveCase>>>,
     token: Arc<String>,
     events: broadcast::Sender<String>,
-    /// Kunci LUKS per volume, hanya di memori (hilang saat server berhenti).
-    keys: Arc<Mutex<HashMap<i64, Arc<CryptCtx>>>>,
 }
 
 struct ApiErr(anyhow::Error);
@@ -81,27 +106,86 @@ fn random_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Run a closure against the active case on a blocking thread.
+async fn run_case<T, F>(st: &App, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut ActiveCase) -> anyhow::Result<T> + Send + 'static,
+{
+    let active = st.active.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = active.lock().unwrap();
+        let case = guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no case is open"))?;
+        f(case)
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))?
+    .map_err(ApiErr)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let db = Db::open(&args.case)?;
     let token = args.token.clone().unwrap_or_else(random_token);
     let (events, _) = broadcast::channel::<String>(64);
+    let cases_dir = args
+        .cases_dir
+        .clone()
+        .unwrap_or_else(cases::default_cases_dir);
+    let _ = std::fs::create_dir_all(&cases_dir);
+
+    let active = if let Some(path) = &args.case {
+        let db = Db::open(path)?;
+        let title = cases::title_for_path(path);
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| cases::valid_id(s))
+            .map(|s| s.to_string());
+        Some(ActiveCase {
+            id,
+            title,
+            path: path.clone(),
+            db,
+            keys: HashMap::new(),
+            overview_cache: None,
+            last_triage: None,
+        })
+    } else {
+        None
+    };
+
     let state = App {
-        db: Arc::new(Mutex::new(db)),
-        case_path: args.case.clone(),
+        cases_dir: cases_dir.clone(),
+        active: Arc::new(Mutex::new(active)),
         token: Arc::new(token),
         events,
-        keys: Arc::new(Mutex::new(HashMap::new())),
     };
 
     let app = Router::new()
+        .route("/api/cases", get(api_cases).post(api_create_case))
+        .route("/api/cases/{id}/open", post(api_open_case))
+        .route("/api/cases/{id}/close", post(api_close_case))
+        .route("/api/cases/{id}", axum::routing::delete(api_delete_case))
         .route("/api/state", get(api_state))
         .route("/api/sources", post(api_add_source))
         .route("/api/dir", get(api_dir))
         .route("/api/tree", get(api_tree))
         .route("/api/browse", get(api_browse))
+        .route("/api/mkdir", post(api_mkdir))
         .route("/api/content", get(api_content))
+        .route("/api/fileinfo", get(api_fileinfo))
+        .route("/api/hash", get(api_hash))
+        .route("/api/metadata", get(api_metadata))
+        .route("/api/strings", get(api_strings))
+        .route("/api/raw", get(api_raw))
+        .route("/api/rawslice", get(api_rawslice))
+        .route("/api/archive", get(api_archive))
+        .route("/api/archive/entry", get(api_archive_entry))
+        .route("/api/document", get(api_document))
+        .route("/api/export", post(api_export))
         .route("/api/search", get(api_search))
         .route("/api/search-content", get(api_search_content))
         .route("/api/timeline", get(api_timeline))
@@ -111,6 +195,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/unlock", post(api_unlock))
         .route("/api/triage", post(api_triage))
         .route("/api/report", get(api_report))
+        .route("/api/overview", get(api_overview))
+        .route("/api/notes", get(api_notes).post(api_add_note))
+        .route("/api/notes/{id}", axum::routing::delete(api_del_note))
+        .route("/api/rules", get(api_rules).put(api_put_rules))
+        .route("/api/case-note", get(api_case_note).put(api_put_case_note))
+        .route("/api/artifacts/email", get(api_email_list))
+        .route("/api/artifacts/email/messages", get(api_email_messages))
+        .route("/api/artifacts/web", get(api_web_artifacts))
         .route("/api/events", get(api_events))
         .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
         .fallback(serve_asset)
@@ -120,8 +212,11 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let url = format!("http://{addr}/?token={}", state.token);
     println!("forlite server");
-    println!("  case : {}", args.case.display());
-    println!("  buka : {url}");
+    if let Some(p) = &args.case {
+        println!("  case : {}", p.display());
+    }
+    println!("  cases: {}", cases_dir.display());
+    println!("  open : {url}");
 
     if !args.no_open {
         let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
@@ -147,11 +242,212 @@ async fn auth_mw(State(st): State<App>, req: Request, next: Next) -> Response {
             .map(|q| q.split('&').any(|p| p == want))
             .unwrap_or(false);
         if !hdr_ok && !query_ok {
-            return (StatusCode::UNAUTHORIZED, "token tidak valid").into_response();
+            return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
         }
     }
     next.run(req).await
 }
+
+// ---------------- case store (M5) ----------------
+
+fn case_info_json(c: &cases::CaseInfo) -> Value {
+    json!({
+        "id": c.id,
+        "title": c.title,
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+        "source_count": c.source_count,
+    })
+}
+
+async fn api_cases(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let dir = st.cases_dir.clone();
+    let active = st.active.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let list = cases::list_cases(&dir)?;
+        let (active_id, active_title) = {
+            let g = active.lock().unwrap();
+            match g.as_ref() {
+                Some(c) => (
+                    c.id.clone().map(Value::String).unwrap_or(Value::Null),
+                    Some(c.title.clone()),
+                ),
+                None => (Value::Null, None),
+            }
+        };
+        Ok(json!({
+            "cases": list.iter().map(case_info_json).collect::<Vec<_>>(),
+            "active": active_id,
+            "active_title": active_title,
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct CreateCaseReq {
+    title: String,
+    /// Optional first evidence path: when present it is added and indexed.
+    #[serde(default)]
+    path: String,
+    passphrase: Option<String>,
+}
+
+async fn api_create_case(
+    State(st): State<App>,
+    Json(req): Json<CreateCaseReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.title.trim().is_empty() {
+        return Err(ApiErr(anyhow::anyhow!("case name is empty")));
+    }
+    let dir = st.cases_dir.clone();
+    let active = st.active.clone();
+    let events = st.events.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let info = cases::create_case(&dir, &req.title)?;
+        let db = Db::open(&info.path)?;
+        let mut case = ActiveCase {
+            id: Some(info.id.clone()),
+            title: info.title.clone(),
+            path: info.path.clone(),
+            db,
+            keys: HashMap::new(),
+            overview_cache: None,
+            last_triage: None,
+        };
+        let mut source_summary: Option<Value> = None;
+        let path = req.path.trim().to_string();
+        if !path.is_empty() {
+            let _ = events.send(
+                json!({"type": "source", "state": "starting", "path": path}).to_string(),
+            );
+            let _ = events.send(
+                json!({"type": "source", "state": "progress", "stage": "creating case", "done": 0, "total": 4}).to_string(),
+            );
+            let opts = ops::AddOpts {
+                passphrase: req.passphrase.filter(|p| !p.is_empty()),
+            };
+            let mut prog = |stage: &str, done: u64, total: u64| {
+                let _ = events.send(
+                    json!({"type": "source", "state": "progress", "stage": stage, "done": done, "total": total})
+                        .to_string(),
+                );
+            };
+            match ops::add_source_opts_progress(&mut case.db, Path::new(&path), &case.path, &opts, &mut prog) {
+                Ok(s) => {
+                    for (vid, ctx) in &s.unlocked {
+                        case.keys.insert(*vid, ctx.clone());
+                    }
+                    let _ = events.send(
+                        json!({"type": "source", "state": "ready", "source_id": s.source_id})
+                            .to_string(),
+                    );
+                    source_summary = Some(json!({
+                        "source_id": s.source_id,
+                        "entries": s.entries,
+                        "logs": s.logs,
+                        "unlocked": s.unlocked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                    }));
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    let _ = events.send(
+                        json!({"type": "source", "state": "error", "path": path, "error": msg})
+                            .to_string(),
+                    );
+                    drop(case);
+                    let _ = cases::delete_case(&dir, &info.id);
+                    return Err(e);
+                }
+            }
+        }
+        *active.lock().unwrap() = Some(case);
+        let info_now = cases::list_cases(&dir)
+            .ok()
+            .and_then(|l| l.into_iter().find(|c| c.id == info.id))
+            .unwrap_or(info);
+        Ok(json!({
+            "case": case_info_json(&info_now),
+            "source": source_summary,
+        }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(res))
+}
+
+async fn api_open_case(
+    State(st): State<App>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiErr> {
+    let dir = st.cases_dir.clone();
+    let active = st.active.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let path = cases::case_path(&dir, &id)?;
+        if !path.is_file() {
+            anyhow::bail!("case not found");
+        }
+        let db = Db::open(&path)?;
+        let title = cases::title_for_path(&path);
+        // Replacing the active case drops its DB and clears in-memory LUKS keys.
+        *active.lock().unwrap() = Some(ActiveCase {
+            id: Some(id.clone()),
+            title: title.clone(),
+            path: path.clone(),
+            db,
+            keys: HashMap::new(),
+            overview_cache: None,
+            last_triage: None,
+        });
+        let info = cases::list_cases(&dir)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap_or(cases::CaseInfo {
+                id,
+                title,
+                created_at: 0,
+                updated_at: 0,
+                source_count: 0,
+                path,
+            });
+        Ok(json!({ "case": case_info_json(&info) }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+async fn api_close_case(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    *st.active.lock().unwrap() = None;
+    Ok(Json(json!({ "closed": true })))
+}
+
+async fn api_delete_case(
+    State(st): State<App>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiErr> {
+    let dir = st.cases_dir.clone();
+    let active = st.active.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        {
+            let g = active.lock().unwrap();
+            if let Some(c) = g.as_ref() {
+                if c.id.as_deref() == Some(id.as_str()) {
+                    anyhow::bail!("close the case before deleting it");
+                }
+            }
+        }
+        cases::delete_case(&dir, &id)?;
+        Ok(json!({ "deleted": id }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+// ---------------- existing workspace endpoints (active case) ----------------
 
 fn node_json(n: &NodeRec) -> Value {
     json!({
@@ -164,18 +460,18 @@ fn node_json(n: &NodeRec) -> Value {
         "mode": n.mode,
         "uid": n.uid,
         "gid": n.gid,
+        "atime": n.atime,
         "mtime": n.mtime,
+        "ctime": n.ctime,
+        "crtime": n.crtime,
         "deleted": n.deleted,
     })
 }
 
 async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let case = st.case_path.clone();
-    let keys = st.keys.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
-        let key_ids: Vec<i64> = keys.lock().unwrap().keys().copied().collect();
+    let v = run_case(&st, |case| -> anyhow::Result<Value> {
+        let d = &case.db;
+        let key_ids: Vec<i64> = case.keys.keys().copied().collect();
         let mut sources = Vec::new();
         for s in d.sources()? {
             let mut vols = Vec::new();
@@ -211,19 +507,20 @@ async fn api_state(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
             }));
         }
         Ok(json!({
-            "case": case.to_string_lossy(),
+            "case": case.title,
+            "case_id": case.id,
+            "case_title": case.title,
+            "case_path": case.path.to_string_lossy(),
             "sources": sources,
         }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
 #[derive(Deserialize)]
 struct AddReq {
     path: String,
-    /// Opsional: passphrase LUKS untuk langsung unlock saat add.
     passphrase: Option<String>,
 }
 
@@ -231,27 +528,23 @@ async fn api_add_source(
     State(st): State<App>,
     Json(req): Json<AddReq>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let case = st.case_path.clone();
-    let keys = st.keys.clone();
-    let path = req.path.clone();
-    let _ = st
-        .events
-        .send(json!({"type": "source", "state": "starting", "path": path}).to_string());
+    let _ = st.events.send(
+        json!({"type": "source", "state": "starting", "path": req.path}).to_string(),
+    );
     let events = st.events.clone();
     let path_for_err = req.path.clone();
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let mut d = db.lock().unwrap();
+    let res = run_case(&st, move |case| -> anyhow::Result<Value> {
         let opts = ops::AddOpts {
             passphrase: req.passphrase.filter(|p| !p.is_empty()),
         };
-        let s = ops::add_source_opts(&mut d, Path::new(&req.path), &case, &opts)?;
-        if !s.unlocked.is_empty() {
-            let mut k = keys.lock().unwrap();
-            for (vid, ctx) in &s.unlocked {
-                k.insert(*vid, ctx.clone());
-            }
+        let case_path = case.path.clone();
+        let s = ops::add_source_opts(&mut case.db, Path::new(&req.path), &case_path, &opts)?;
+        for (vid, ctx) in &s.unlocked {
+            case.keys.insert(*vid, ctx.clone());
         }
+        case.overview_cache = None;
+        case.last_triage = None;
+        let _ = case.db.artifact_clear();
         Ok(json!({
             "source_id": s.source_id,
             "entries": s.entries,
@@ -261,21 +554,20 @@ async fn api_add_source(
     })
     .await;
     match res {
-        Ok(Ok(summary)) => {
+        Ok(summary) => {
             let _ = events.send(
                 json!({"type": "source", "state": "ready", "source_id": summary["source_id"]})
                     .to_string(),
             );
             Ok(Json(summary))
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             let _ = events.send(
-                json!({"type": "source", "state": "error", "path": path_for_err, "error": format!("{e:#}")})
+                json!({"type": "source", "state": "error", "path": path_for_err, "error": e.0.to_string()})
                     .to_string(),
             );
-            Err(ApiErr(e))
+            Err(e)
         }
-        Err(e) => Err(ApiErr(e.into())),
     }
 }
 
@@ -335,14 +627,13 @@ fn root_path() -> String {
 }
 
 async fn api_dir(State(st): State<App>, Query(q): Query<DirQuery>) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
-        let nodes = d.list_dir(q.volume_id, &q.path, q.limit.unwrap_or(500), q.deleted)?;
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let nodes = case
+            .db
+            .list_dir(q.volume_id, &q.path, q.limit.unwrap_or(500), q.deleted)?;
         Ok(json!({ "path": q.path, "nodes": nodes.iter().map(node_json).collect::<Vec<_>>() }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -351,24 +642,21 @@ struct TreeQuery {
     volume_id: i64,
 }
 
-/// Semua node satu volume sekaligus untuk tampilan tree di UI (bukan lazy
-/// per-direktori), supaya seluruh struktur langsung terlihat tanpa klik.
 async fn api_tree(
     State(st): State<App>,
     Query(q): Query<TreeQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
-        let nodes = d.nodes_for_volume(q.volume_id)?;
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let nodes = case.db.nodes_for_volume(q.volume_id)?;
         Ok(json!({
             "nodes": nodes.iter().map(node_json).collect::<Vec<_>>(),
         }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
+
+// ---------------- browse / mkdir ----------------
 
 #[derive(Deserialize)]
 struct BrowseQuery {
@@ -391,8 +679,24 @@ fn is_image_name(name: &str) -> bool {
     EXTS.iter().any(|e| l.ends_with(e))
 }
 
-/// Dialog browse path GUI: daftar direktori/file di filesystem lokal server
-/// (tetap di belakang token sesi + bind 127.0.0.1).
+fn dir_writable(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o222) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        !meta.permissions().readonly()
+    }
+}
+
 async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr> {
     let raw = q.path.unwrap_or_default().trim().to_string();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
@@ -410,21 +714,20 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
             p = std::env::current_dir()?.join(p);
         }
         let meta = std::fs::metadata(&p)
-            .map_err(|e| anyhow::anyhow!("tidak bisa mengakses `{}`: {e}", p.display()))?;
+            .map_err(|e| anyhow::anyhow!("cannot access `{}`: {e}", p.display()))?;
         if meta.is_file() {
-            // Kalau user mengetik path file, buka direktori induknya.
             p = p
                 .parent()
                 .map(PathBuf::from)
-                .ok_or_else(|| anyhow::anyhow!("path file tidak punya direktori induk"))?;
+                .ok_or_else(|| anyhow::anyhow!("file path has no parent directory"))?;
         } else if !meta.is_dir() {
-            anyhow::bail!("`{}` bukan direktori atau file biasa", p.display());
+            anyhow::bail!("`{}` is not a directory or regular file", p.display());
         }
         let dir = std::fs::canonicalize(&p).unwrap_or(p);
 
-        let mut rows: Vec<(bool, bool, bool, String, PathBuf, u64, bool)> = Vec::new();
+        let mut rows: Vec<(bool, bool, bool, String, PathBuf, u64, bool, bool)> = Vec::new();
         let rd = std::fs::read_dir(&dir)
-            .map_err(|e| anyhow::anyhow!("tidak bisa membaca `{}`: {e}", dir.display()))?;
+            .map_err(|e| anyhow::anyhow!("cannot read `{}`: {e}", dir.display()))?;
         let mut truncated = false;
         for e in rd {
             let Ok(e) = e else { continue };
@@ -438,6 +741,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
             let symlink = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
             let image = !is_dir && is_image_name(&name);
             let hidden = name.starts_with('.');
+            let writable = is_dir && dir_writable(&path);
             if rows.len() >= 5000 {
                 truncated = true;
                 break;
@@ -450,6 +754,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
                 path,
                 if is_dir { 0 } else { meta.len() },
                 symlink,
+                writable,
             ));
         }
         rows.sort_by(|a, b| {
@@ -479,12 +784,12 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
         push_sc("/media", PathBuf::from("/media"));
         push_sc("/run/media", PathBuf::from("/run/media"));
         if let Ok(cwd) = std::env::current_dir() {
-            push_sc("Folder kerja", cwd);
+            push_sc("Working folder", cwd);
         }
 
         let entries: Vec<Value> = rows
             .iter()
-            .map(|(is_dir, image, hidden, name, path, size, symlink)| {
+            .map(|(is_dir, image, hidden, name, path, size, symlink, writable)| {
                 json!({
                     "name": name,
                     "path": path.to_string_lossy(),
@@ -493,6 +798,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
                     "hidden": hidden,
                     "size": size,
                     "symlink": symlink,
+                    "writable": writable,
                 })
             })
             .collect();
@@ -502,6 +808,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
             "shortcuts": shortcuts,
             "entries": entries,
             "truncated": truncated,
+            "writable": dir_writable(&dir),
         }))
     })
     .await
@@ -510,10 +817,50 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
 }
 
 #[derive(Deserialize)]
+struct MkdirReq {
+    path: String,
+    name: String,
+}
+
+async fn api_mkdir(Json(req): Json<MkdirReq>) -> Result<Json<Value>, ApiErr> {
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let name = req.name.trim();
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+        {
+            anyhow::bail!("invalid folder name");
+        }
+        let parent = PathBuf::from(&req.path);
+        if !parent.is_dir() {
+            anyhow::bail!("`{}` is not a directory", parent.display());
+        }
+        let target = parent.join(name);
+        if target.exists() {
+            anyhow::bail!("a folder or file named `{name}` already exists");
+        }
+        std::fs::create_dir(&target)
+            .map_err(|e| anyhow::anyhow!("cannot create folder: {e}"))?;
+        let canon = std::fs::canonicalize(&target).unwrap_or(target);
+        Ok(json!({ "path": canon.to_string_lossy() }))
+    })
+    .await
+    .map_err(|e| ApiErr(e.into()))??;
+    Ok(Json(v))
+}
+
+// ---------------- content / file info (M6) / viewers (M7) ----------------
+
+#[derive(Deserialize)]
 struct ContentQuery {
     volume_id: i64,
     path: String,
     limit: Option<usize>,
+    #[serde(default)]
+    download: Option<bool>,
 }
 
 fn looks_text(b: &[u8]) -> bool {
@@ -531,34 +878,57 @@ fn looks_text(b: &[u8]) -> bool {
     printable * 100 / head.len() >= 85
 }
 
+fn load_node(case: &ActiveCase, volume_id: i64, path: &str) -> anyhow::Result<(NodeRec, forcore::db::SourceRec, forcore::db::VolumeRec)> {
+    let d = &case.db;
+    let node = d
+        .find_path(volume_id, path)?
+        .ok_or_else(|| anyhow::anyhow!("path not found"))?;
+    let vol = d
+        .volume_by_id(volume_id)?
+        .ok_or_else(|| anyhow::anyhow!("volume not found"))?;
+    let src = d
+        .source_by_id(vol.source_id)?
+        .ok_or_else(|| anyhow::anyhow!("source not found"))?;
+    Ok((node, src, vol))
+}
+
+fn read_node_bytes(
+    case: &ActiveCase,
+    volume_id: i64,
+    path: &str,
+    max: usize,
+) -> anyhow::Result<(Vec<u8>, NodeRec, forcore::db::SourceRec, forcore::db::VolumeRec)> {
+    let (node, src, vol) = load_node(case, volume_id, path)?;
+    if node.kind == forcore::db::KIND_DIR {
+        anyhow::bail!("path is a directory");
+    }
+    let key = case.keys.get(&volume_id).cloned();
+    let bytes = ops::read_node_head_key(&src, &vol, &node, max, key.as_ref())?;
+    Ok((bytes, node, src, vol))
+}
+
 async fn api_content(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let keys = st.keys.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let (node, src_rec, vol_rec, tags) = {
-            let d = db.lock().unwrap();
-            let node = d
-                .find_path(q.volume_id, &q.path)?
-                .ok_or_else(|| anyhow::anyhow!("path tidak ditemukan"))?;
-            let vol = d
-                .volume_by_id(q.volume_id)?
-                .ok_or_else(|| anyhow::anyhow!("volume tidak ditemukan"))?;
-            let src = d
-                .source_by_id(vol.source_id)?
-                .ok_or_else(|| anyhow::anyhow!("source tidak ditemukan"))?;
-            let tags: Vec<Value> = d.tags_for_node(node.id)?.iter().map(tag_json).collect();
-            (node, src, vol, tags)
-        };
-
-        let key = keys.lock().unwrap().get(&q.volume_id).cloned();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src_rec, vol_rec) = load_node(case, q.volume_id, &q.path)?;
+        let tags: Vec<Value> = case
+            .db
+            .tags_for_node(node.id)?
+            .iter()
+            .map(tag_json)
+            .collect();
+        let key = case.keys.get(&q.volume_id).cloned();
         let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
-        let bytes = ops::read_node_head_key(&src_rec, &vol_rec, &node, limit, key.as_ref())?;
+        let bytes = if node.kind == forcore::db::KIND_DIR {
+            Vec::new()
+        } else {
+            ops::read_node_head_key(&src_rec, &vol_rec, &node, limit, key.as_ref())?
+        };
         let total = node.size.max(0) as usize;
         let truncated = total > bytes.len();
-        let textual = looks_text(&bytes);
+        let textual = node.kind == forcore::db::KIND_DIR || looks_text(&bytes);
         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
         Ok(json!({
             "node": node_json(&node),
@@ -569,10 +939,476 @@ async fn api_content(
             "data_base64": data,
         }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
+
+async fn api_fileinfo(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        let mut mismatch: Option<String> = None;
+        let mut encrypted: Option<String> = None;
+        let (file_type, mime, category, viewer) = if node.kind == forcore::db::KIND_DIR {
+            (
+                "Directory".to_string(),
+                "inode/directory".to_string(),
+                "directory".to_string(),
+                None,
+            )
+        } else {
+            let key = case.keys.get(&q.volume_id).cloned();
+            let head = ops::read_node_head_key(&src, &vol, &node, 64 * 1024, key.as_ref())
+                .unwrap_or_default();
+            let ti = inspect::detect_type(&node.name, &head);
+            mismatch = forensics::mismatch(&node.name, &ti);
+            encrypted = forensics::detect_encryption(&node.name, &head);
+            (ti.file_type, ti.mime, ti.category, ti.viewer)
+        };
+        let notes: Vec<Value> = case
+            .db
+            .notes_for_node(node.id)?
+            .into_iter()
+            .map(|n| {
+                json!({
+                    "id": n.id,
+                    "node_id": n.node_id,
+                    "body": n.body,
+                    "created_at": n.created_at,
+                    "updated_at": n.updated_at,
+                })
+            })
+            .collect();
+        let cached = case.db.get_hash_cache(node.id)?;
+        let hash = cached.filter(|h| h.size == node.size).map(|h| {
+            json!({
+                "sha256": h.sha256,
+                "md5": h.md5,
+                "size": h.size,
+                "computed_at": h.computed_at,
+            })
+        });
+        Ok(json!({
+            "node": node_json(&node),
+            "volume_id": vol.id,
+            "source_id": src.id,
+            "file_type": file_type,
+            "mime": mime,
+            "category": category,
+            "viewer": viewer,
+            "mismatch": mismatch,
+            "encrypted": encrypted,
+            "notes": notes,
+            "hash": hash,
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_hash(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        if node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("cannot hash a directory");
+        }
+        if let Some(h) = case.db.get_hash_cache(node.id)? {
+            if h.size == node.size {
+                return Ok(json!({
+                    "sha256": h.sha256,
+                    "md5": h.md5,
+                    "size": h.size,
+                    "computed_at": h.computed_at,
+                    "cached": true,
+                }));
+            }
+        }
+        let img = forcore::image::Image::open(&src.path)
+            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
+        let key = case.keys.get(&vol.id).cloned();
+        let view = ops::open_view_with_key(&img, &vol, key.as_ref())?;
+        let (sha256, md5) = inspect::hash_view(&view, node.size.max(0) as u64)?;
+        case.db
+            .put_hash_cache(node.id, node.size, &sha256, &md5)?;
+        Ok(json!({
+            "sha256": sha256,
+            "md5": md5,
+            "size": node.size,
+            "computed_at": forcore::db::now_secs(),
+            "cached": false,
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_metadata(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, 16 * 1024 * 1024)?;
+        let rep = inspect::parse_metadata(&node.name, &bytes);
+        let mut j = serde_json::to_value(&rep)?;
+        j["file_type"] = json!(inspect::detect_type(&node.name, &bytes).file_type);
+        Ok(j)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct StringsQuery {
+    volume_id: i64,
+    path: String,
+    min: Option<usize>,
+    limit: Option<usize>,
+    max_bytes: Option<usize>,
+}
+
+async fn api_strings(
+    State(st): State<App>,
+    Query(q): Query<StringsQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        if node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("path is a directory");
+        }
+        let max_bytes = q.max_bytes.unwrap_or(8 * 1024 * 1024).min(32 * 1024 * 1024);
+        let want = (node.size.max(0) as usize).min(max_bytes);
+        let key = case.keys.get(&q.volume_id).cloned();
+        let bytes = ops::read_node_head_key(&src, &vol, &node, want, key.as_ref())?;
+        let res = inspect::extract_strings(
+            &bytes,
+            q.min.unwrap_or(4),
+            q.limit.unwrap_or(2000).min(10000),
+            max_bytes,
+        );
+        let mut j = serde_json::to_value(&res)?;
+        j["file_size"] = json!(node.size);
+        j["bytes_read"] = json!(bytes.len());
+        Ok(j)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+fn content_disposition(name: &str, download: bool) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let kind = if download { "attachment" } else { "inline" };
+    format!("{kind}; filename=\"{}\"", clean.replace('"', "_"))
+}
+
+async fn api_raw(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiErr> {
+    let want_download = q.download.unwrap_or(false);
+    let v = run_case(&st, move |case| -> anyhow::Result<(Vec<u8>, String, String)> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        if node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("path is a directory");
+        }
+        let cap = 64 * 1024 * 1024;
+        if node.size > cap as i64 {
+            anyhow::bail!("file is too large to stream in the preview ({})", node.size);
+        }
+        let key = case.keys.get(&q.volume_id).cloned();
+        let bytes = ops::read_node_head_key(&src, &vol, &node, cap, key.as_ref())?;
+        let ti = inspect::detect_type(&node.name, &bytes[..bytes.len().min(64 * 1024)]);
+        Ok((bytes, ti.mime.clone(), node.name.clone()))
+    })
+    .await?;
+    let (bytes, mime, name) = v;
+    let total = bytes.len();
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| {
+        let r = r.strip_prefix("bytes=")?;
+        let r = r.split(',').next()?;
+        let (a, b) = r.split_once('-')?;
+        let start = if a.is_empty() { 0usize } else { a.parse::<usize>().ok()? };
+        let end = if b.is_empty() {
+            total.saturating_sub(1)
+        } else {
+            b.parse::<usize>().ok()?.min(total.saturating_sub(1))
+        };
+        if start > end || start >= total {
+            None
+        } else {
+            Some((start, end))
+        }
+    });
+    let mut resp_headers = vec![
+        (header::CONTENT_TYPE, mime),
+        (header::ACCEPT_RANGES, "bytes".to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (
+            header::CONTENT_DISPOSITION,
+            content_disposition(&name, want_download),
+        ),
+    ];
+    let (status, body) = if let Some((start, end)) = range {
+        let slice = bytes[start..=end].to_vec();
+        resp_headers.push((
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        ));
+        resp_headers.push((header::CONTENT_LENGTH, slice.len().to_string()));
+        (StatusCode::PARTIAL_CONTENT, slice)
+    } else {
+        resp_headers.push((header::CONTENT_LENGTH, bytes.len().to_string()));
+        (StatusCode::OK, bytes)
+    };
+    let mut b = Response::builder().status(status);
+    for (k, v) in resp_headers {
+        b = b.header(k, v);
+    }
+    match b.body(axum::body::Body::from(body)) {
+        Ok(r) => Ok(r),
+        Err(_) => Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RawSliceQuery {
+    source_id: i64,
+    offset: u64,
+    len: Option<usize>,
+}
+
+async fn api_rawslice(
+    State(st): State<App>,
+    Query(q): Query<RawSliceQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let src = case
+            .db
+            .source_by_id(q.source_id)?
+            .ok_or_else(|| anyhow::anyhow!("source not found"))?;
+        let path = src.work().to_string();
+        let len = q.len.unwrap_or(256).min(4096);
+        let mut f = std::fs::File::open(&path)
+            .map_err(|e| anyhow::anyhow!("cannot open source `{path}`: {e}"))?;
+        let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        f.seek(SeekFrom::Start(q.offset))
+            .map_err(|e| anyhow::anyhow!("cannot seek: {e}"))?;
+        let mut buf = vec![0u8; len];
+        let mut got = 0usize;
+        while got < len {
+            let n = f.read(&mut buf[got..]).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        buf.truncate(got);
+        Ok(json!({
+            "source_id": q.source_id,
+            "source_path": path,
+            "file_size": file_len,
+            "offset": q.offset,
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(&buf),
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_archive(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        if node.size > archive::MAX_ARCHIVE_BYTES as i64 {
+            anyhow::bail!(
+                "archive is too large to view ({} bytes, limit {})",
+                node.size,
+                archive::MAX_ARCHIVE_BYTES
+            );
+        }
+        let key = case.keys.get(&q.volume_id).cloned();
+        let data = ops::read_node_head_key(
+            &src,
+            &vol,
+            &node,
+            archive::MAX_ARCHIVE_BYTES,
+            key.as_ref(),
+        )?;
+        let a = archive::open_archive(&node.name, &data)?;
+        Ok(json!({
+            "format": a.format,
+            "entries": a.entries,
+            "entry_count": a.entries.len(),
+            "limits": {
+                "max_entries": archive::MAX_ENTRIES,
+                "max_extract_bytes": archive::MAX_EXTRACT,
+            }
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ArchiveEntryQuery {
+    volume_id: i64,
+    path: String,
+    index: Option<usize>,
+    name: Option<String>,
+}
+
+async fn api_archive_entry(
+    State(st): State<App>,
+    Query(q): Query<ArchiveEntryQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
+        if node.size > archive::MAX_ARCHIVE_BYTES as i64 {
+            anyhow::bail!("archive is too large to view");
+        }
+        let key = case.keys.get(&q.volume_id).cloned();
+        let data = ops::read_node_head_key(
+            &src,
+            &vol,
+            &node,
+            archive::MAX_ARCHIVE_BYTES,
+            key.as_ref(),
+        )?;
+        let a = archive::open_archive(&node.name, &data)?;
+        let idx = match (q.index, &q.name) {
+            (Some(i), _) => i,
+            (None, Some(n)) => a
+                .entries
+                .iter()
+                .position(|e| &e.name == n)
+                .ok_or_else(|| anyhow::anyhow!("archive entry not found"))?,
+            _ => anyhow::bail!("archive entry is not specified"),
+        };
+        let entry = a
+            .entries
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("archive entry not found"))?
+            .clone();
+        let full = a.extract(idx, archive::MAX_EXTRACT)?;
+        let preview_cap = 512 * 1024;
+        let truncated = full.len() > preview_cap;
+        let preview = &full[..full.len().min(preview_cap)];
+        let ti = inspect::detect_type(&entry.name, &preview[..preview.len().min(64 * 1024)]);
+        let mode = if looks_text(preview) {
+            "text"
+        } else if ti.category == "image" {
+            "image"
+        } else {
+            "binary"
+        };
+        Ok(json!({
+            "name": entry.name,
+            "size": entry.size,
+            "truncated": truncated,
+            "mode": mode,
+            "mime": ti.mime,
+            "file_type": ti.file_type,
+            "text": if mode == "text" { Some(String::from_utf8_lossy(preview).to_string()) } else { None },
+            "data_base64": base64::engine::general_purpose::STANDARD.encode(preview),
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_document(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, 64 * 1024 * 1024)?;
+        let doc = document::parse_document(&node.name, &bytes);
+        Ok(serde_json::to_value(&doc)?)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ExportReq {
+    volume_id: i64,
+    path: String,
+    dest_dir: String,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+async fn api_export(
+    State(st): State<App>,
+    Json(req): Json<ExportReq>,
+) -> Result<Json<Value>, ApiErr> {
+    let events = st.events.clone();
+    let events_done = st.events.clone();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (node, src, vol) = load_node(case, req.volume_id, &req.path)?;
+        let key = case.keys.get(&vol.id).cloned();
+        let mut prog = |done: u64, total: u64, current: &str| {
+            let _ = events.send(
+                json!({
+                    "type": "export",
+                    "state": "progress",
+                    "done": done,
+                    "total": total,
+                    "current": current,
+                })
+                .to_string(),
+            );
+        };
+        let summary = ops::export_node(
+            &case.db,
+            &src,
+            &vol,
+            &node,
+            Path::new(&req.dest_dir),
+            req.overwrite,
+            key.as_ref(),
+            &mut prog,
+        )?;
+        Ok(json!({
+            "files": summary.files,
+            "bytes": summary.bytes,
+            "target": summary.target,
+        }))
+    })
+    .await;
+    match &v {
+        Ok(j) => {
+            let _ = events_done.send(
+                json!({"type": "export", "state": "done", "files": j["files"], "bytes": j["bytes"], "target": j["target"]})
+                    .to_string(),
+            );
+        }
+        Err(e) => {
+            let _ = events_done.send(
+                json!({"type": "export", "state": "error", "error": e.0.to_string()}).to_string(),
+            );
+        }
+    }
+    Ok(Json(v?))
+}
+
+// ---------------- search / timeline / tags / grep / unlock / triage / report ----------------
 
 #[derive(Deserialize)]
 struct SearchQuery {
@@ -586,9 +1422,8 @@ async fn api_search(
     State(st): State<App>,
     Query(q): Query<SearchQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let d = &case.db;
         let mut out = Vec::new();
         let limit = q.limit.unwrap_or(200);
         for s in d.sources()? {
@@ -610,8 +1445,7 @@ async fn api_search(
         }
         Ok(json!({ "results": out }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -627,9 +1461,8 @@ async fn api_search_content(
     State(st): State<App>,
     Query(q): Query<SearchContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let d = &case.db;
         let limit = q.limit.unwrap_or(100).min(1000);
         let fq = forcore::db::fts_query(&q.q);
         if fq.trim().is_empty() {
@@ -670,8 +1503,7 @@ async fn api_search_content(
         }
         Ok(json!({ "results": out }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -690,9 +1522,8 @@ async fn api_timeline(
     State(st): State<App>,
     Query(q): Query<TimelineQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let d = &case.db;
         let limit = q.limit.unwrap_or(300).min(5000);
         let from = q.from.unwrap_or(0);
         let to = q.to.unwrap_or(i64::MAX / 2);
@@ -748,8 +1579,7 @@ async fn api_timeline(
             .collect();
         Ok(json!({ "events": items }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -777,9 +1607,8 @@ async fn api_tags(
     State(st): State<App>,
     Query(q): Query<TagsQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let d = &case.db;
         let tags = match (q.node_id, &q.label) {
             (Some(nid), _) => d.tags_for_node(nid)?,
             (None, Some(l)) => d.nodes_by_tag(l, 1000)?,
@@ -787,8 +1616,7 @@ async fn api_tags(
         };
         Ok(json!({ "tags": tags.iter().map(tag_json).collect::<Vec<_>>() }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -803,16 +1631,14 @@ async fn api_add_tag(
     Json(req): Json<AddTagReq>,
 ) -> Result<Json<Value>, ApiErr> {
     if req.label.trim().is_empty() {
-        return Err(ApiErr(anyhow::anyhow!("label kosong")));
+        return Err(ApiErr(anyhow::anyhow!("label is empty")));
     }
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
-        let id = d.add_tag(req.node_id, &req.label)?;
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let id = case.db.add_tag(req.node_id, &req.label)?;
+        case.overview_cache = None;
         Ok(json!({ "id": id, "node_id": req.node_id, "label": req.label.trim() }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -820,14 +1646,12 @@ async fn api_del_tag(
     State(st): State<App>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let d = db.lock().unwrap();
-        let n = d.remove_tag_by_id(id)?;
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let n = case.db.remove_tag_by_id(id)?;
+        case.overview_cache = None;
         Ok(json!({ "removed": n }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -842,30 +1666,26 @@ struct GrepReq {
 }
 
 async fn api_grep(State(st): State<App>, Json(req): Json<GrepReq>) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let (targets, pats): (Vec<String>, Vec<String>) = {
-            let d = db.lock().unwrap();
-            let mut targets = Vec::new();
-            for s in d.sources()? {
-                if let Some(vid) = req.volume_id {
-                    if d.volumes(s.id)?.iter().any(|v| v.id == vid) {
-                        targets.push((s.id, s.work().to_string()));
-                    }
-                } else if req.all == Some(true) {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let d = &case.db;
+        let mut targets = Vec::new();
+        for s in d.sources()? {
+            if let Some(vid) = req.volume_id {
+                if d.volumes(s.id)?.iter().any(|v| v.id == vid) {
                     targets.push((s.id, s.work().to_string()));
                 }
+            } else if req.all == Some(true) {
+                targets.push((s.id, s.work().to_string()));
             }
-            let mut pats = req.patterns.clone();
-            if let Some(p) = &req.pattern {
-                if !p.trim().is_empty() {
-                    pats.push(p.clone());
-                }
+        }
+        let mut pats = req.patterns.clone();
+        if let Some(p) = &req.pattern {
+            if !p.trim().is_empty() {
+                pats.push(p.clone());
             }
-            (targets.into_iter().map(|(_, w)| w).collect(), pats)
-        };
+        }
         if pats.is_empty() {
-            anyhow::bail!("pola kosong");
+            anyhow::bail!("pattern is empty");
         }
         let pats: Vec<Vec<u8>> = pats.iter().map(|p| p.as_bytes().to_vec()).collect();
         let opts = ScanOpts {
@@ -873,9 +1693,10 @@ async fn api_grep(State(st): State<App>, Json(req): Json<GrepReq>) -> Result<Jso
             ..Default::default()
         };
         let mut out = Vec::new();
-        for w in targets {
+        for (sid, w) in targets {
             let r = scan(Path::new(&w), &pats, &opts)?;
             out.push(json!({
+                "source_id": sid,
                 "work_path": w,
                 "bytes": r.bytes,
                 "elapsed_ms": r.elapsed_ms,
@@ -891,8 +1712,7 @@ async fn api_grep(State(st): State<App>, Json(req): Json<GrepReq>) -> Result<Jso
         }
         Ok(json!({ "sources": out }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -907,15 +1727,16 @@ async fn api_unlock(
     Json(req): Json<UnlockReq>,
 ) -> Result<Json<Value>, ApiErr> {
     if req.passphrase.is_empty() {
-        return Err(ApiErr(anyhow::anyhow!("passphrase kosong")));
+        return Err(ApiErr(anyhow::anyhow!("passphrase is empty")));
     }
-    let db = st.db.clone();
-    let keys = st.keys.clone();
     let events = st.events.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let mut d = db.lock().unwrap();
-        let u = ops::unlock_volume(&mut d, req.volume_id, &req.passphrase)?;
-        keys.lock().unwrap().insert(u.volume_id, u.ctx.clone());
+    let vid = req.volume_id;
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let u = ops::unlock_volume(&mut case.db, req.volume_id, &req.passphrase)?;
+        case.keys.insert(u.volume_id, u.ctx.clone());
+        case.overview_cache = None;
+        case.last_triage = None;
+        let _ = case.db.artifact_clear();
         Ok(json!({
             "volume_id": u.volume_id,
             "fs_type": u.fs_type,
@@ -924,10 +1745,8 @@ async fn api_unlock(
             "logs": u.logs,
         }))
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
-    let _ = events
-        .send(json!({"type": "unlock", "volume_id": req.volume_id, "state": "ready"}).to_string());
+    .await?;
+    let _ = events.send(json!({"type": "unlock", "volume_id": vid, "state": "ready"}).to_string());
     Ok(Json(v))
 }
 
@@ -938,26 +1757,43 @@ struct TriageReq {
     quick: bool,
 }
 
+/// Interesting-file rules aktif: bawaan + custom (tersimpan di meta case) +
+/// file opsional dari env `FORLITE_RULES`.
+fn effective_rules(db: &Db) -> Vec<forensics::InterestingRule> {
+    let mut rules = forensics::builtin_rules();
+    if let Ok(Some(raw)) = db.get_meta("interesting_rules") {
+        if let Ok(mut more) = serde_json::from_str::<Vec<forensics::InterestingRule>>(&raw) {
+            rules.append(&mut more);
+        }
+    }
+    if let Ok(p) = std::env::var("FORLITE_RULES") {
+        if let Ok(raw) = std::fs::read_to_string(p) {
+            if let Ok(mut more) = serde_json::from_str::<Vec<forensics::InterestingRule>>(&raw) {
+                rules.append(&mut more);
+            }
+        }
+    }
+    rules
+}
+
 async fn api_triage(
     State(st): State<App>,
     Json(req): Json<TriageReq>,
 ) -> Result<Json<Value>, ApiErr> {
-    let db = st.db.clone();
-    let keys = st.keys.clone();
-    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-        let key_map = keys.lock().unwrap().clone();
-        let d = db.lock().unwrap();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
         let opts = triage::TriageOpts {
             source_id: req.source_id,
             quick: req.quick,
             passphrase: None,
-            keys: key_map,
+            keys: case.keys.clone(),
+            rules: Some(effective_rules(&case.db)),
         };
-        let rep = triage::run(&d, &opts)?;
+        let rep = triage::run(&case.db, &opts)?;
+        case.last_triage = Some(rep.clone());
+        case.overview_cache = None;
         Ok(serde_json::to_value(&rep)?)
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok(Json(v))
 }
 
@@ -972,23 +1808,19 @@ async fn api_report(
     State(st): State<App>,
     Query(q): Query<ReportQuery>,
 ) -> Result<Response, ApiErr> {
-    let db = st.db.clone();
-    let keys = st.keys.clone();
-    let case = st.case_path.clone();
     let format = q.format.unwrap_or_else(|| "md".into()).to_ascii_lowercase();
-    let body = tokio::task::spawn_blocking(move || -> anyhow::Result<(String, String)> {
-        let key_map = keys.lock().unwrap().clone();
-        let d = db.lock().unwrap();
+        let body = run_case(&st, move |case| -> anyhow::Result<(String, String)> {
         let tr = triage::run(
-            &d,
+            &case.db,
             &triage::TriageOpts {
                 source_id: q.source_id,
                 quick: q.quick.unwrap_or(false),
                 passphrase: None,
-                keys: key_map,
+                keys: case.keys.clone(),
+                rules: Some(effective_rules(&case.db)),
             },
         )?;
-        let rep = report::build(&d, tr, &case)?;
+        let rep = report::build(&case.db, tr, &case.path)?;
         match format.as_str() {
             "md" | "markdown" => Ok((
                 report::render_markdown(&rep),
@@ -999,11 +1831,10 @@ async fn api_report(
                 report::render_json(&rep)?,
                 "application/json; charset=utf-8".into(),
             )),
-            other => anyhow::bail!("format `{other}` tidak dikenal (pakai md|html|json)"),
+            other => anyhow::bail!("unknown format `{other}` (use md|html|json)"),
         }
     })
-    .await
-    .map_err(|e| ApiErr(e.into()))??;
+    .await?;
     Ok((
         [
             (header::CONTENT_TYPE, body.1),
@@ -1012,4 +1843,273 @@ async fn api_report(
         body.0,
     )
         .into_response())
+}
+
+// ---------------- M8 Overview ----------------
+
+async fn api_overview(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        if let Some(cached) = &case.overview_cache {
+            return Ok(cached.clone());
+        }
+        let ov = overview::build(&case.db, case.last_triage.as_ref())?;
+        let v = serde_json::to_value(&ov)?;
+        case.overview_cache = Some(v.clone());
+        Ok(v)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+// ---------------- M9 Analyst notes ----------------
+
+#[derive(Deserialize)]
+struct NotesQuery {
+    node_id: Option<i64>,
+    q: Option<String>,
+}
+
+fn note_json(n: &forcore::db::NoteView) -> Value {
+    json!({
+        "id": n.id,
+        "node_id": n.node_id,
+        "body": n.body,
+        "created_at": n.created_at,
+        "updated_at": n.updated_at,
+        "path": n.path,
+        "name": n.name,
+        "volume_id": n.volume_id,
+        "source_id": n.source_id,
+        "deleted": n.deleted,
+    })
+}
+
+async fn api_notes(
+    State(st): State<App>,
+    Query(q): Query<NotesQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let qstr = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let all = match qstr {
+            Some(needle) => case.db.search_notes(needle, 500)?,
+            None => case.db.all_notes()?,
+        };
+        let notes: Vec<Value> = all
+            .iter()
+            .filter(|n| q.node_id.map(|id| n.node_id == id).unwrap_or(true))
+            .map(note_json)
+            .collect();
+        Ok(json!({ "notes": notes }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct RulesPutReq {
+    rules: Vec<forensics::InterestingRule>,
+}
+
+async fn api_rules(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let custom: Vec<forensics::InterestingRule> = case
+            .db
+            .get_meta("interesting_rules")?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Ok(json!({
+            "builtin": forensics::builtin_rules(),
+            "custom": custom,
+            "env_file": std::env::var("FORLITE_RULES").ok(),
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_put_rules(
+    State(st): State<App>,
+    Json(req): Json<RulesPutReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.rules.len() > 200 {
+        return Err(ApiErr(anyhow::anyhow!("too many rules (max 200)")));
+    }
+    let mut cleaned: Vec<forensics::InterestingRule> = Vec::new();
+    for r in req.rules {
+        let clean_list = |xs: Vec<String>| -> Vec<String> {
+            let mut out = Vec::new();
+            for x in xs {
+                let t = x.trim().to_string();
+                if !t.is_empty() {
+                    out.push(t);
+                }
+            }
+            out
+        };
+        let rule = forensics::InterestingRule {
+            id: r.id.trim().to_ascii_lowercase().replace(' ', "-"),
+            reason: r.reason.trim().to_string(),
+            extensions: clean_list(r.extensions)
+                .into_iter()
+                .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+                .collect(),
+            names: clean_list(r.names).into_iter().map(|n| n.to_ascii_lowercase()).collect(),
+            paths: clean_list(r.paths).into_iter().map(|p| p.to_ascii_lowercase()).collect(),
+        };
+        if rule.extensions.is_empty() && rule.names.is_empty() && rule.paths.is_empty() {
+            continue;
+        }
+        if rule.id.is_empty() {
+            return Err(ApiErr(anyhow::anyhow!("rule id is empty")));
+        }
+        if rule.reason.is_empty() {
+            return Err(ApiErr(anyhow::anyhow!("rule `{}` has an empty reason", rule.id)));
+        }
+        cleaned.push(rule);
+    }
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let raw = serde_json::to_string(&cleaned)?;
+        case.db.set_meta("interesting_rules", &raw)?;
+        case.last_triage = None;
+        case.overview_cache = None;
+        Ok(json!({ "rules": cleaned }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_case_note(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let body = case.db.get_meta("case_note")?.unwrap_or_default();
+        Ok(json!({ "body": body }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct CaseNoteReq {
+    body: String,
+}
+
+async fn api_put_case_note(
+    State(st): State<App>,
+    Json(req): Json<CaseNoteReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.body.len() > 100_000 {
+        return Err(ApiErr(anyhow::anyhow!("case note is too long (max 100000 chars)")));
+    }
+    let body = req.body.trim_end().to_string();
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        case.db.set_meta("case_note", &body)?;
+        case.overview_cache = None;
+        Ok(json!({ "body": body }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct AddNoteReq {
+    id: Option<i64>,
+    node_id: Option<i64>,
+    body: String,
+}
+
+async fn api_add_note(
+    State(st): State<App>,
+    Json(req): Json<AddNoteReq>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.body.trim().is_empty() {
+        return Err(ApiErr(anyhow::anyhow!("note body is empty")));
+    }
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let id = if let Some(id) = req.id {
+            if !case.db.update_note(id, req.body.trim())? {
+                anyhow::bail!("note not found");
+            }
+            id
+        } else {
+            let node_id = req
+                .node_id
+                .ok_or_else(|| anyhow::anyhow!("node_id is required"))?;
+            if case.db.node_by_id(node_id)?.is_none() {
+                anyhow::bail!("node not found");
+            }
+            case.db.add_note(node_id, req.body.trim())?
+        };
+        case.overview_cache = None;
+        let n = case.db.all_notes()?.into_iter().find(|n| n.id == id);
+        match n {
+            Some(n) => Ok(note_json(&n)),
+            None => Ok(json!({ "id": id })),
+        }
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_del_note(
+    State(st): State<App>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let n = case.db.delete_note(id)?;
+        case.overview_cache = None;
+        Ok(json!({ "removed": n }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+// ---------------- M9 Artifacts: email + web ----------------
+
+async fn api_email_list(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let sig = case.db.artifact_sig()?;
+        if let Some(data) = case.db.artifact_get("email", &sig)? {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                return Ok(v);
+            }
+        }
+        let scan = email::scan_case(&case.db, &case.keys)?;
+        let val = serde_json::to_value(&scan)?;
+        case.db.artifact_put("email", &sig, &serde_json::to_string(&val)?)?;
+        Ok(val)
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_email_messages(
+    State(st): State<App>,
+    Query(q): Query<ContentQuery>,
+) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, email::MAX_MESSAGE_BYTES)?;
+        if !email::is_email_candidate(&node.name) {
+            anyhow::bail!("file is not an EML/MBOX message container");
+        }
+        let msgs = email::parse_email_file(&node.name, &bytes);
+        Ok(json!({ "messages": msgs }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+async fn api_web_artifacts(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
+    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        let sig = case.db.artifact_sig()?;
+        if let Some(data) = case.db.artifact_get("web", &sig)? {
+            if let Ok(v) = serde_json::from_str::<Value>(&data) {
+                return Ok(v);
+            }
+        }
+        let scan = web::scan_case(&case.db, &case.keys)?;
+        let val = serde_json::to_value(&scan)?;
+        case.db.artifact_put("web", &sig, &serde_json::to_string(&val)?)?;
+        Ok(val)
+    })
+    .await?;
+    Ok(Json(v))
 }

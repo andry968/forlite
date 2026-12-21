@@ -8,7 +8,10 @@ export type Node = {
   mode: number;
   uid: number;
   gid: number;
+  atime?: number;
   mtime: number;
+  ctime?: number;
+  crtime?: number;
   deleted: boolean;
   volume_id?: number;
   source_id?: number;
@@ -93,7 +96,24 @@ export type Source = {
 
 export type CaseState = {
   case: string;
+  case_id?: string | null;
+  case_title?: string;
+  case_path?: string;
   sources: Source[];
+};
+
+export type CaseInfo = {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  source_count: number;
+};
+
+export type CaseList = {
+  cases: CaseInfo[];
+  active: string | null;
+  active_title: string | null;
 };
 
 export type TreeResult = { nodes: Node[] };
@@ -106,6 +126,7 @@ export type BrowseEntry = {
   hidden: boolean;
   size: number;
   symlink: boolean;
+  writable?: boolean;
 };
 
 export type BrowseShortcut = {
@@ -119,6 +140,7 @@ export type BrowseResult = {
   shortcuts: BrowseShortcut[];
   entries: BrowseEntry[];
   truncated: boolean;
+  writable?: boolean;
 };
 
 export type Content = {
@@ -130,6 +152,96 @@ export type Content = {
   data_base64: string;
 };
 
+export type HashInfo = {
+  sha256: string;
+  md5: string;
+  size: number;
+  computed_at: number;
+  cached?: boolean;
+};
+
+export type Note = {
+  id: number;
+  node_id: number;
+  body: string;
+  created_at?: number;
+  updated_at?: number;
+  path?: string;
+  name?: string;
+  volume_id?: number;
+  source_id?: number;
+  deleted?: boolean;
+};
+
+export type FileInfo = {
+  node: Node;
+  volume_id: number;
+  source_id: number;
+  file_type: string;
+  mime: string;
+  category: string;
+  viewer: string | null;
+  mismatch?: string | null;
+  encrypted?: string | null;
+  notes?: Note[];
+  hash: HashInfo | null;
+};
+
+export type MetaEntry = { key: string; value: string };
+export type MetadataReport = {
+  source: string;
+  entries: MetaEntry[];
+  file_type?: string;
+};
+
+export type StrHit = { offset: number; encoding: string; text: string };
+export type StringsResult = {
+  strings: StrHit[];
+  scanned_bytes: number;
+  truncated: boolean;
+  file_size?: number;
+  bytes_read?: number;
+};
+
+export type ArchiveEntry = {
+  name: string;
+  size: number;
+  compressed: number;
+  mtime: number;
+  is_dir: boolean;
+};
+
+export type ArchiveList = {
+  format: string;
+  entries: ArchiveEntry[];
+  entry_count: number;
+};
+
+export type ArchiveEntryPreview = {
+  name: string;
+  size: number;
+  truncated: boolean;
+  mode: "text" | "image" | "binary";
+  mime: string;
+  file_type: string;
+  text: string | null;
+  data_base64: string;
+};
+
+export type DocumentView =
+  | { kind: "docx"; paragraphs: string[]; tables: number; images: string[]; truncated: boolean }
+  | { kind: "xlsx"; sheets: { name: string; rows: string[][]; truncated: boolean }[] }
+  | { kind: "pptx"; slides: { index: number; text: string }[] }
+  | { kind: "unsupported"; message: string };
+
+export type RawSlice = {
+  source_id: number;
+  source_path: string;
+  file_size: number;
+  offset: number;
+  data_base64: string;
+};
+
 export type GrepHit = {
   offset: number;
   pattern: number;
@@ -138,6 +250,7 @@ export type GrepHit = {
 };
 
 export type GrepSource = {
+  source_id?: number;
   work_path: string;
   bytes: number;
   elapsed_ms: number;
@@ -195,12 +308,41 @@ export type DeletedFinding = {
   inode: number;
 };
 
+export type MismatchFinding = {
+  path: string;
+  name: string;
+  node_id: number;
+  source_id: number;
+  volume_id: number;
+  volume_label?: string;
+  deleted: boolean;
+  size: number;
+  file_type: string;
+  mime: string;
+  reason: string;
+};
+
+export type EncryptedFinding = {
+  path: string;
+  name: string;
+  node_id: number;
+  source_id: number;
+  volume_id: number;
+  volume_label?: string;
+  deleted: boolean;
+  size: number;
+  reason: string;
+};
+
 export type TriageReport = {
   generated_at: number;
   quick: boolean;
   source_id?: number;
   flags: FlagFinding[];
   suspicious: NameFinding[];
+  mismatch?: MismatchFinding[];
+  encrypted?: EncryptedFinding[];
+  interesting?: NameFinding[];
   deleted: DeletedFinding[];
   notes: string[];
   stats: {
@@ -213,7 +355,199 @@ export type TriageReport = {
   };
 };
 
+// ---------------- M8 Overview ----------------
+
+export type HistBucket = { start: number; end: number; allocated: number; deleted: number };
+export type NameCount = { name: string; count: number };
+export type SizeBucket = { label: string; count: number; bytes: number };
+export type OverviewVolume = {
+  source_id: number;
+  volume_id: number;
+  idx: number;
+  source_path: string;
+  fs_type: string;
+  label: string | null;
+  name: string | null;
+  files: number;
+  dirs: number;
+  deleted: number;
+  bytes: number;
+  luks_locked: boolean;
+};
+export type OverviewFile = {
+  node_id: number;
+  volume_id: number;
+  source_id: number;
+  path: string;
+  name: string;
+  size: number;
+  mtime: number;
+  deleted: boolean;
+};
+export type OverviewTag = {
+  id: number;
+  node_id: number;
+  label: string;
+  created_at: number;
+  path: string;
+  name: string;
+  volume_id: number;
+  source_id: number;
+  deleted: boolean;
+};
+export type OverviewNote = OverviewTag & { body: string; updated_at: number };
+export type OverviewDiff = {
+  ran: boolean;
+  flags: number;
+  suspicious: number;
+  deleted_files: number;
+  mismatch: number;
+  encrypted: number;
+  interesting: number;
+  notes: string[];
+};
+export type Overview = {
+  generated_at: number;
+  sources: number;
+  volumes: number;
+  locked_volumes: number;
+  entries: number;
+  files: number;
+  dirs: number;
+  deleted: number;
+  bytes: number;
+  tag_count: number;
+  note_count: number;
+  indexing: boolean;
+  timeline_min: number | null;
+  timeline_max: number | null;
+  dated_files: number;
+  histogram: HistBucket[];
+  extensions: NameCount[];
+  sizes: SizeBucket[];
+  per_volume: OverviewVolume[];
+  top_largest: OverviewFile[];
+  recent: OverviewFile[];
+  tags_recent: OverviewTag[];
+  tags_by_label: NameCount[];
+  locked: OverviewVolume[];
+  source_states: { id: number; path: string; state: string; error: string | null }[];
+  notes: OverviewNote[];
+  triage: OverviewDiff;
+  triage_report?: TriageReport | null;
+};
+
+// ---------------- M9 Artifacts ----------------
+
+export type EmailSummary = {
+  node_id: number;
+  volume_id: number;
+  source_id: number;
+  path: string;
+  name: string;
+  index: number;
+  date: string;
+  from: string;
+  to: string;
+  subject: string;
+  attachments: string[];
+  size: number;
+  truncated: boolean;
+};
+export type EmailScan = {
+  messages: EmailSummary[];
+  files_scanned: number;
+  notes: string[];
+  truncated: boolean;
+};
+export type EmailAttachment = {
+  name: string;
+  mime: string;
+  size: number;
+  preview_text?: string | null;
+};
+export type ParsedEmail = {
+  index: number;
+  date: string;
+  from: string;
+  to: string;
+  cc: string;
+  subject: string;
+  message_id: string;
+  body_text: string;
+  body_html: string;
+  attachments: EmailAttachment[];
+  raw_size: number;
+  truncated: boolean;
+};
+export type WebHistory = {
+  time: number;
+  url: string;
+  title: string;
+  host: string;
+  ip_literal: boolean;
+  visit_count: number;
+  source_id: number;
+  volume_id: number;
+  node_id: number;
+  path: string;
+};
+export type WebDownload = {
+  time: number;
+  url: string;
+  host: string;
+  ip_literal: boolean;
+  target_path: string;
+  total_bytes: number;
+  received_bytes: number;
+  state: string;
+  source_id: number;
+  volume_id: number;
+  node_id: number;
+  path: string;
+};
+export type WebBookmark = {
+  title: string;
+  url: string;
+  host: string;
+  ip_literal: boolean;
+  folder: string;
+  source_id: number;
+  volume_id: number;
+  node_id: number;
+  path: string;
+};
+export type WebSearch = {
+  time: number;
+  engine: string;
+  query: string;
+  url: string;
+  source_id: number;
+  volume_id: number;
+  node_id: number;
+  path: string;
+};
+export type WebScan = {
+  history: WebHistory[];
+  downloads: WebDownload[];
+  bookmarks: WebBookmark[];
+  search: WebSearch[];
+  files_scanned: number;
+  notes: string[];
+  truncated: boolean;
+};
+
 export const token = new URLSearchParams(location.search).get("token") ?? "";
+
+export function rawUrl(volumeId: number, path: string, opts?: { download?: boolean }): string {
+  const p = new URLSearchParams({
+    volume_id: String(volumeId),
+    path,
+    token,
+  });
+  if (opts?.download) p.set("download", "true");
+  return `/api/raw?${p.toString()}`;
+}
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {

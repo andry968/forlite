@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::qcow2::Qcow2;
 use crate::vdi::Vdi;
 use crate::vmdk::Vmdk;
 
@@ -49,11 +50,11 @@ impl Format {
 }
 
 pub fn detect_format(path: &Path) -> Result<Format> {
-    let f = File::open(path).with_context(|| format!("tidak bisa membuka {}", path.display()))?;
+    let f = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut head = [0u8; 1024];
     let n = f.read_at(&mut head, 0)?;
     if n < 8 {
-        bail!("file terlalu kecil atau kosong: {}", path.display());
+        bail!("file is too small or empty: {}", path.display());
     }
     Ok(detect_from_bytes(&head[..n]))
 }
@@ -90,6 +91,7 @@ enum Backend {
     Raw(File),
     Vdi(Vdi),
     Vmdk(Vmdk),
+    Qcow2(Qcow2),
     Unsupported(Format),
 }
 
@@ -110,7 +112,7 @@ impl Image {
         let meta = file.metadata()?;
         if meta.is_dir() {
             bail!(
-                "{} adalah direktori. Tambahkan sebagai source folder, bukan image.",
+                "{} is a directory. Add it as a folder source, not an image.",
                 path.display()
             );
         }
@@ -128,7 +130,7 @@ impl Image {
                     (Backend::Unsupported(format), file_size)
                 }
                 Err(e) => {
-                    return Err(e).with_context(|| format!("gagal membaca VDI {}", path.display()))
+                    return Err(e).with_context(|| format!("failed to read VDI {}", path.display()))
                 }
             },
             Format::Vmdk => match Vmdk::open(&path) {
@@ -140,7 +142,19 @@ impl Image {
                     (Backend::Unsupported(format), file_size)
                 }
                 Err(e) => {
-                    return Err(e).with_context(|| format!("gagal membaca VMDK {}", path.display()))
+                    return Err(e).with_context(|| format!("failed to read VMDK {}", path.display()))
+                }
+            },
+            Format::Qcow2 => match Qcow2::open(&path) {
+                Ok(v) => {
+                    let s = v.size;
+                    (Backend::Qcow2(v), s)
+                }
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    (Backend::Unsupported(format), file_size)
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("failed to read qcow2 {}", path.display()))
                 }
             },
             other => (Backend::Unsupported(other), file_size),
@@ -169,6 +183,7 @@ impl Image {
                 "descriptor" => "vmdk-descriptor-native",
                 _ => "vmdk-sparse-native",
             },
+            Backend::Qcow2(_) => "qcow2-native",
             Backend::Unsupported(_) => "tsk",
         }
     }
@@ -178,9 +193,10 @@ impl Image {
             Backend::Raw(f) => f.read_at(buf, off),
             Backend::Vdi(v) => v.read_at(off, buf),
             Backend::Vmdk(v) => v.read_at(off, buf),
+            Backend::Qcow2(v) => v.read_at(off, buf),
             Backend::Unsupported(fmt) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("reader native untuk format {} belum tersedia", fmt.as_str()),
+                format!("native reader for format {} is not available yet", fmt.as_str()),
             )),
         }
     }
