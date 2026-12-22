@@ -77,6 +77,9 @@ pub struct FlagLocation {
 pub struct FlagFinding {
     pub value: String,
     pub prefix: String,
+    /// `high` = known flag prefix / strict raw match; `candidate` = unknown prefix pattern.
+    #[serde(default = "default_confidence")]
+    pub confidence: String,
     pub source_id: i64,
     pub volume_id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,17 +175,129 @@ pub struct TriageReport {
     pub stats: TriageStats,
 }
 
+fn default_confidence() -> String {
+    "high".to_string()
+}
+
 fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn is_body(b: u8) -> bool {
-    (0x21..=0x7e).contains(&b) && !matches!(b, b'{' | b'}' | b'"' | b'`')
+/// Body flag harus terlihat seperti token flag (bukan CSS/GraphQL/JSON):
+/// alfanumerik dan `_ - + / = .` saja.
+fn is_flag_body(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'/' | b'=' | b'.')
 }
 
-/// Cari token `prefix{body}`: prefix identifier 2..24 karakter, body 4..128
-/// karakter tanpa spasi/newline/kurung. Mengembalikan (nilai, prefix, offset).
-pub fn find_flags(data: &[u8], max: usize) -> Vec<(String, String, usize)> {
+fn is_known_flag_prefix(lower: &str) -> bool {
+    matches!(
+        lower,
+        "flag"
+            | "ctf"
+            | "htb"
+            | "hackthebox"
+            | "thm"
+            | "tryhackme"
+            | "picoctf"
+            | "uiuctf"
+            | "ductf"
+            | "corctf"
+            | "tjctf"
+            | "lactf"
+            | "amateursctf"
+            | "dice"
+            | "csawctf"
+            | "utflag"
+            | "irisctf"
+            | "nitectf"
+            | "b01lers"
+            | "justctf"
+            | "kalmarctf"
+            | "sekaictf"
+            | "crewctf"
+            | "vsctf"
+            | "maple"
+            | "buckeye"
+            | "ritsec"
+            | "ictf"
+            | "wctf"
+            | "hxp"
+            | "bsides"
+            | "defcon"
+            | "quals"
+            | "tcp1p"
+            | "nssctf"
+            | "moectf"
+    ) || lower.ends_with("ctf")
+}
+
+fn is_stoplist_prefix(lower: &str) -> bool {
+    matches!(
+        lower,
+        "query"
+            | "mutation"
+            | "subscription"
+            | "fragment"
+            | "body"
+            | "html"
+            | "root"
+            | "media"
+            | "font"
+            | "supports"
+            | "keyframes"
+            | "page"
+            | "layer"
+            | "scope"
+            | "container"
+            | "property"
+            | "while"
+            | "for"
+            | "if"
+            | "else"
+            | "switch"
+            | "match"
+            | "select"
+            | "function"
+            | "class"
+            | "namespace"
+            | "interface"
+            | "struct"
+            | "enum"
+            | "module"
+            | "package"
+            | "func"
+            | "type"
+            | "impl"
+            | "trait"
+            | "object"
+            | "template"
+            | "style"
+            | "script"
+            | "head"
+            | "div"
+            | "span"
+            | "table"
+            | "form"
+            | "input"
+            | "button"
+            | "section"
+            | "main"
+            | "nav"
+            | "header"
+            | "footer"
+            | "import"
+            | "charset"
+    )
+}
+
+struct FlagHit {
+    value: String,
+    prefix: String,
+    offset: usize,
+    confidence: &'static str,
+}
+
+fn find_flag_hits(data: &[u8], max: usize, raw: bool) -> Vec<FlagHit> {
     let mut out = Vec::new();
     if max == 0 {
         return out;
@@ -205,71 +320,167 @@ pub fn find_flags(data: &[u8], max: usize) -> Vec<(String, String, usize)> {
         }
         let bstart = i + 1;
         let mut k = bstart;
-        while k < data.len() && k - bstart < 128 && is_body(data[k]) {
+        while k < data.len() && k - bstart < 128 && is_flag_body(data[k]) {
             k += 1;
         }
         let blen = k - bstart;
         if blen >= 4 && blen <= 128 && k < data.len() && data[k] == b'}' {
-            let value = String::from_utf8_lossy(&data[start..=k]).into_owned();
             let prefix = String::from_utf8_lossy(&data[start..i]).into_owned();
-            out.push((value, prefix, start));
-            if out.len() >= max {
-                break;
+            let lower = prefix.to_ascii_lowercase();
+            let confidence = if is_known_flag_prefix(&lower) {
+                Some("high")
+            } else if !raw && !is_stoplist_prefix(&lower) && blen >= 8 {
+                Some("candidate")
+            } else {
+                None
+            };
+            if let Some(confidence) = confidence {
+                let value = String::from_utf8_lossy(&data[start..=k]).into_owned();
+                out.push(FlagHit {
+                    value,
+                    prefix,
+                    offset: start,
+                    confidence,
+                });
+                if out.len() >= max {
+                    break;
+                }
+                i = k + 1;
+                continue;
             }
-            i = k + 1;
-        } else {
-            i += 1;
         }
+        i += 1;
     }
     out
 }
 
+/// Cari token flag. Mengembalikan `(value, prefix, offset)` untuk kompatibilitas.
+pub fn find_flags(data: &[u8], max: usize) -> Vec<(String, String, usize)> {
+    find_flag_hits(data, max, false)
+        .into_iter()
+        .map(|h| (h.value, h.prefix, h.offset))
+        .collect()
+}
+
+fn name_tokens(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            cur.push(ch.to_ascii_lowercase());
+            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        } else {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_source_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "rs" | "c"
+            | "h"
+            | "hpp"
+            | "hh"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "go"
+            | "py"
+            | "pyi"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "java"
+            | "kt"
+            | "kts"
+            | "rb"
+            | "php"
+            | "cs"
+            | "swift"
+            | "m"
+            | "mm"
+            | "scala"
+            | "lua"
+            | "pl"
+            | "pm"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "vue"
+            | "svelte"
+    )
+}
+
 fn suspicious_reason(name: &str, path: &str) -> Option<&'static str> {
-    let n = name.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
     let p = path.to_ascii_lowercase();
     if matches!(
-        n.as_str(),
+        lower.as_str(),
         ".bash_history"
             | ".zsh_history"
             | ".sh_history"
             | ".python_history"
             | ".mysql_history"
             | ".psql_history"
-    ) || n.ends_with("_history")
+    ) || lower.ends_with("_history")
     {
         return Some("history");
     }
     if matches!(
-        n.as_str(),
+        lower.as_str(),
         "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "authorized_keys" | "known_hosts"
-    ) || n.ends_with(".pem")
-        || n.ends_with(".key")
-        || n.ends_with(".ppk")
+    ) || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".ppk")
         || p.contains("/.ssh/")
     {
         return Some("credential");
     }
-    if n.ends_with(".zip")
-        || n.ends_with(".tar")
-        || n.ends_with(".gz")
-        || n.ends_with(".tgz")
-        || n.ends_with(".bz2")
-        || n.ends_with(".xz")
-        || n.ends_with(".7z")
-        || n.ends_with(".rar")
+    if lower.ends_with(".zip")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".bz2")
+        || lower.ends_with(".xz")
+        || lower.ends_with(".7z")
+        || lower.ends_with(".rar")
     {
         return Some("archive");
     }
-    if n.contains("flag") {
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let source = is_source_ext(ext);
+    let tokens = name_tokens(name);
+    let has = |words: &[&str]| tokens.iter().any(|t| words.contains(&t.as_str()));
+    if !source && has(&["flag", "ctf"]) {
         return Some("flag");
     }
-    if n.contains("password") || n.contains("passwd") || n.contains("passphrase") {
+    if !source && has(&["password", "passwords", "passwd", "passphrase"]) {
         return Some("password");
     }
-    if n.contains("secret") {
+    if !source && has(&["secret", "secrets"]) {
         return Some("secret");
     }
-    if n.contains("credential") {
+    if !source && has(&["credential", "credentials"]) {
         return Some("credential");
     }
     None
@@ -297,6 +508,7 @@ impl FlagCollector {
         &mut self,
         value: &str,
         prefix: &str,
+        confidence: &str,
         src: &SourceRec,
         vol: &VolumeRec,
         loc: FlagLocation,
@@ -304,6 +516,9 @@ impl FlagCollector {
         let key = (vol.id, value.to_string());
         if let Some(&idx) = self.index.get(&key) {
             let f = &mut self.flags[idx];
+            if f.confidence != "high" && confidence == "high" {
+                f.confidence = "high".to_string();
+            }
             // Lengkapi field utama dengan lokasi yang lebih informatif.
             if f.path.is_none() && loc.path.is_some() {
                 f.path = loc.path.clone();
@@ -342,6 +557,7 @@ impl FlagCollector {
         self.flags.push(FlagFinding {
             value: value.to_string(),
             prefix: prefix.to_string(),
+            confidence: confidence.to_string(),
             source_id: src.id,
             volume_id: vol.id,
             volume_label: vol_label(vol),
@@ -364,7 +580,7 @@ fn add_file_flags(
     kind: &str,
     data: &[u8],
 ) {
-    for (value, prefix, off) in find_flags(data, MAX_FLAGS) {
+    for hit in find_flag_hits(data, MAX_FLAGS, false) {
         let loc = FlagLocation {
             kind: kind.to_string(),
             path: node.map(|n| n.path.clone()),
@@ -372,12 +588,19 @@ fn add_file_flags(
             deleted: node.map(|n| n.deleted).unwrap_or(false),
             offset: None,
             in_file_offset: if kind == "content" {
-                Some(off as u64)
+                Some(hit.offset as u64)
             } else {
                 None
             },
         };
-        col.add(&value, &prefix, src, vol, loc);
+        col.add(
+            &hit.value,
+            &hit.prefix,
+            hit.confidence,
+            src,
+            vol,
+            loc,
+        );
     }
 }
 
@@ -609,16 +832,23 @@ fn scan_raw_view(
         if got == 0 {
             break;
         }
-        for (value, prefix, off) in find_flags(&buf[..got], MAX_FLAGS) {
+        for hit in find_flag_hits(&buf[..got], MAX_FLAGS, true) {
             let loc = FlagLocation {
                 kind: "raw".to_string(),
                 path: None,
                 node_id: None,
                 deleted: false,
-                offset: Some(pos + off as u64),
+                offset: Some(pos + hit.offset as u64),
                 in_file_offset: None,
             };
-            col.add(&value, &prefix, src, vol, loc);
+            col.add(
+                &hit.value,
+                &hit.prefix,
+                hit.confidence,
+                src,
+                vol,
+                loc,
+            );
         }
         stats.bytes_raw_scanned += got as u64;
         let end = pos + got as u64;
@@ -859,5 +1089,36 @@ mod tests {
         assert!(find_flags(long_prefix.as_bytes(), 10).is_empty());
         assert!(find_flags(b"flag{abc def}", 10).is_empty());
         assert!(find_flags(b"a{abcd}", 10).is_empty());
+    }
+
+    #[test]
+    fn find_flags_rejects_code_and_marks_candidates() {
+        // CSS, GraphQL, JS-like code tidak boleh dianggap flag.
+        assert!(find_flags(b"body{color:red;background:#fff}", 100).is_empty());
+        assert!(find_flags(b"query{users{id}}", 100).is_empty());
+        assert!(find_flags(b"mutation{deleteUser}", 100).is_empty());
+        assert!(find_flags(b"fragment{UserFields}", 100).is_empty());
+        // Prefix custom dengan body flag-like tetap muncul sebagai candidate.
+        let hits = find_flag_hits(b"acme{deadbeef_1234}", 10, false);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].confidence, "candidate");
+        let hits = find_flag_hits(b"flag{deadbeef_1234}", 10, false);
+        assert_eq!(hits[0].confidence, "high");
+        // Raw scan hanya menerima known prefix.
+        assert!(find_flag_hits(b"acme{deadbeef_1234}", 10, true).is_empty());
+        assert_eq!(find_flag_hits(b"HTB{deadbeef_1234}", 10, true).len(), 1);
+    }
+
+    #[test]
+    fn suspicious_names_use_tokens_and_skip_source() {
+        assert_eq!(suspicious_reason("flag.txt", "/flag.txt"), Some("flag"));
+        assert_eq!(suspicious_reason("FLAG", "/FLAG"), Some("flag"));
+        assert_eq!(suspicious_reason("flags.rs", "/src/flags.rs"), None);
+        assert_eq!(suspicious_reason("flag.h", "/include/flag.h"), None);
+        assert_eq!(suspicious_reason("flag-icon.css", "/web/flag-icon.css"), None);
+        assert_eq!(suspicious_reason("libsecret.so", "/usr/lib/libsecret.so"), None);
+        assert_eq!(suspicious_reason("password.txt", "/secret/password.txt"), Some("password"));
+        assert_eq!(suspicious_reason("credentials.json", "/home/a/credentials.json"), Some("credential"));
+        assert_eq!(suspicious_reason("id_rsa", "/home/a/.ssh/id_rsa"), Some("credential"));
     }
 }

@@ -17,6 +17,8 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
   const [browseOpen, setBrowseOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [deleteReq, setDeleteReq] = useState<CaseInfo | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ stage: string; done: number; total: number } | null>(null);
 
   // Listen for indexing progress SSE while creating a case with evidence.
@@ -94,15 +96,31 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
     }
   };
 
-  const deleteCase = async (c: CaseInfo) => {
-    if (!window.confirm(`Delete saved case "${c.title}"? Evidence files are not touched.`)) return;
+  const deleteCase = async () => {
+    const c = deleteReq;
+    if (!c || deletingId) return;
+    setDeletingId(c.id);
+    setError(null);
     try {
       await api(`/api/cases/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+      setDeleteReq(null);
       await refresh();
     } catch (e) {
+      setDeleteReq(null);
       setError(String(e).replace(/^Error:\s*/, ""));
+    } finally {
+      setDeletingId(null);
     }
   };
+
+  useEffect(() => {
+    if (!deleteReq) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deletingId) setDeleteReq(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteReq, deletingId]);
 
   const renderList = () => {
     if (loading) return <div className="muted pad">Loading saved cases…</div>;
@@ -136,7 +154,7 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
                 className="btn small"
                 disabled={list.active === c.id || openingId !== null}
                 title={list.active === c.id ? "Close the case before deleting it" : "Delete this saved case"}
-                onClick={() => void deleteCase(c)}
+                onClick={() => setDeleteReq(c)}
               >
                 Delete
               </button>
@@ -285,6 +303,48 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
             setBrowseOpen(false);
           }}
         />
+      )}
+
+      {deleteReq && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !deletingId) setDeleteReq(null);
+          }}
+        >
+          <div
+            className="modal confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-case-title"
+            aria-describedby="confirm-delete-case-desc"
+          >
+            <div className="modal-head">
+              <h3 id="confirm-delete-case-title">Delete saved case?</h3>
+            </div>
+            <div className="confirm-body" id="confirm-delete-case-desc">
+              <p>
+                Delete saved case <b title={deleteReq.title}>{deleteReq.title}</b>?
+              </p>
+              <p className="muted small">
+                This removes the saved case database and its cached artifacts from the cases folder.
+                The original evidence files on disk are not touched.
+              </p>
+            </div>
+            <div className="confirm-actions">
+              <button className="btn" onClick={() => setDeleteReq(null)} disabled={!!deletingId}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-danger"
+                onClick={() => void deleteCase()}
+                disabled={!!deletingId}
+              >
+                {deletingId ? "Deleting…" : "Delete case"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       <div className="landing-foot muted small">
         Forlite · local 127.0.0.1 · evidence is read-only · {fmtSize(0) === "0 B" ? "" : ""}

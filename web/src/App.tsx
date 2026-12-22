@@ -1040,6 +1040,16 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     setTimeline(null);
   }, []);
 
+  const drillTimelineFromOverview = useCallback((from: number, to: number) => {
+    setTimelineRange({ from, to });
+    setTimelineKind("list");
+    setTimeline(null);
+    setQuery("");
+    setRawHit(null);
+    setCarvedHit(null);
+    setPanel("timeline");
+  }, []);
+
   const setTimelineRangeFilter = useCallback((from: number, to: number) => {
     setTimelineRange({ from, to });
     setTimeline(null);
@@ -1398,6 +1408,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 sourceFilter={ovSource}
                 onSourceFilter={setOvSource}
                 onOpen={openEntry}
+                onDrill={drillTimelineFromOverview}
                 onGoto={(p, sub) => {
                   if (p === "annotations" && sub) setAnnKind(sub);
                   setQuery("");
@@ -1422,6 +1433,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 seeInMain={seeInMain}
                 openMenu={openMenu}
                 kbdActive={!query.trim()}
+                selected={selected}
               />
             ) : centerMode === "artifacts" ? (
               <ArtifactsView

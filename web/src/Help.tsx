@@ -167,7 +167,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
     groups: [
       {
         items: [
-          "About: scope and version of this Forlite build.",
+          "About: purpose and version of this Forlite build.",
           "Shortcuts: keyboard shortcuts generated from the shortcut registry.",
           "Tools: this catalog of features by tab and sub-tab.",
         ],
@@ -245,15 +245,6 @@ export function HelpView({
             <p className="muted small">
               The version is reported by the local server via <code>/api/state</code> (from the server package
               version). The brand bar shows the same value. This page does not make network requests.
-            </p>
-          </section>
-
-          <section className="help-card">
-            <h3>Scope</h3>
-            <p className="muted small">
-              Built for one analyst on a local machine. Multi-user servers, writing to evidence, NSRL hash sets,
-              and a generic SQLite viewer are intentionally not included. PST/OST email archives and compressed
-              qcow2 clusters are not supported.
             </p>
           </section>
         </div>

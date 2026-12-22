@@ -434,11 +434,12 @@ fn m6_md5_and_sha256_streaming_and_hash_cache() {
     fs::write(&raw, b"hello world").unwrap();
     let img = Image::open(&raw).unwrap();
     let view = View::plain(&img, 0, img.size);
-    let (sha, md5) = inspect::hash_view(&view, img.size).unwrap();
+    let (sha, sha1, md5) = inspect::hash_view(&view, img.size).unwrap();
     assert_eq!(
         sha,
         "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
     );
+    assert_eq!(sha1, "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed");
     assert_eq!(md5, "5eb63bbbe01eeed093cb22bb8f5acdc3");
 
     // hash_cache: store, read, and cascade delete when nodes are cleared.
@@ -450,9 +451,10 @@ fn m6_md5_and_sha256_streaming_and_hash_cache() {
     let vol = &db.volumes(summary.source_id).unwrap()[0];
     let hello = db.find_path(vol.id, "/hello.txt").unwrap().unwrap();
     assert!(db.get_hash_cache(hello.id).unwrap().is_none());
-    db.put_hash_cache(hello.id, hello.size, &sha, &md5).unwrap();
+    db.put_hash_cache(hello.id, hello.size, &sha, &sha1, &md5).unwrap();
     let h = db.get_hash_cache(hello.id).unwrap().unwrap();
     assert_eq!(h.sha256, sha);
+    assert_eq!(h.sha1, sha1);
     assert_eq!(h.md5, md5);
     assert_eq!(h.size, hello.size);
     let hello2 = db.find_path(vol.id, "/hello.txt").unwrap().unwrap();

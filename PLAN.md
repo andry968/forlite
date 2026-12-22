@@ -1089,57 +1089,81 @@ hanya loopback.
   panggilan berikutnya gagal sampai case dibuka lagi.
 - Modul: `main.rs`, `transport.rs`, `tools.rs`, `resources.rs`, `prompts.rs`,
   `audit.rs`, `install.rs`.
-- Tool tulis **auto-allow** (selalu terdaftar, tanpa flag opt-in) karena hanya
-  menyentuh tag/catatan analis, bukan evidence. Tetap tidak ada tool unlock
-  LUKS, export, delete source, carve, atau write ke evidence.
+- Tool tulis **auto-allow** hanya untuk `add_tag` dan `add_note` (selalu
+  terdaftar, tanpa flag opt-in) karena hanya menambah data analis, bukan
+  evidence. `delete_note` tidak diekspos di v1 (penghapusan oleh agent terlalu
+  destruktif untuk auto-allow); evidence tetap tidak pernah ditulis. Tetap tidak
+  ada tool unlock LUKS, export, delete source, carve, atau write ke evidence.
 
-**Tools read-only**
+**Prinsip efisiensi token**
+- Tool definitions dirampingkan: 22 tool lama dikonsolidasikan menjadi **13
+  tool** (11 read + 2 write). Deskripsi tool singkat dan jelas; jangan menaruh
+  contoh panjang di schema.
+- **Summary-first**: tool berat (`run_triage`, `get_overview`, `grep_raw`) hanya
+  mengembalikan ringkasan + item teratas secara default. Detail diambil lewat
+  tool drill-down yang paginated.
+- **Default limit kecil** (20–25) dengan `total`, `returned`, `truncated`, dan
+  `next_cursor`/`next_offset`; maksimum 100 untuk list/search/timeline/artifacts.
+  Jangan pernah mengembalikan 500 item sekaligus.
+- **Payload ringkas**: hilangkan field null/duplikat (`skip_serializing_if`),
+  jangan kirim base64, jangan ulangi metadata source/volume per baris.
+- **Batas keras byte**: `read_file` mode teks default 16 KB (maks 64 KB, hanya
+  jika diminta eksplisit), hex default 512 B (maks 4 KB), strings default 50
+  item (maks 200), email default 20 pesan.
+- **Error pendek** `{code, message}` tanpa stack trace/backtrace.
+- Server `instructions` singkat berisi alur kerja (`overview → search → read →
+  annotate`) supaya agent tidak perlu tool eksplorasi tambahan.
+- Gunakan MCP tool annotations: `readOnlyHint`, `destructiveHint` (false untuk
+  add_tag/add_note), `idempotentHint` (add_tag), `openWorldHint: false`.
 
-| Tool | Fungsi | Input utama | Balasan |
+**Tools read-only (hasilin konsolidasi)**
+
+| Tool | Fungsi | Input utama | Balasan ringkas |
 |---|---|---|---|
-| `case_state` | Info case terbuka, versi, status indexing, jumlah source | — | JSON state case |
-| `list_sources` | Daftar source dan volume, fs type, jumlah entry/deleted, status LUKS | — | daftar source + volume |
-| `get_overview` | Ringkasan case: KPI, tipe file, ukuran, histogram per volume, file terbesar/terbaru, ringkasan triage | `source_id?` | JSON overview |
-| `list_tree` | Isi satu folder | `volume_id`, `path="/"`, `limit=200` | entry: nama, kind, size, mtime, deleted |
-| `get_file_info` | Metadata satu file: ukuran, waktu, mode, uid/gid, deleted | `volume_id`, `path` | JSON file info |
-| `search_names` | Cari nama/path file | `q`, `limit<=200` | daftar node + path |
-| `search_content` | Cari isi file lewat FTS5 | `q`, `limit<=200` | daftar node + snippet |
-| `read_text` | Baca isi file teks | `volume_id`, `path`, `offset?`, `max_bytes<=65536` | teks + flag truncated |
-| `read_hex` | Hex dump sebagian file | `volume_id`, `path`, `offset`, `length<=4096` | hex + ASCII |
-| `get_strings` | Ambil string dari file | `volume_id`, `path`, `limit<=200` | daftar string |
-| `timeline` | Event timeline (mtime) | `from?`, `to?`, `deleted?`, `limit<=200` | event: waktu, path, size, source |
-| `timeline_cluster` | Ringkasan swimlane cluster | `source_id?` | lane + sel waktu |
-| `list_tags` | Semua tag analis | `label?`, `node_id?` | tag + path/node |
-| `list_notes` | Catatan analis | `q?`, `limit<=200` | catatan + path/node |
-| `list_artifacts` | Artifacts: email, web, deleted, carved | `type`, `subtype?`, `q?`, `source_id?`, `limit<=100` | daftar artifact + source path |
-| `read_email` | Baca pesan email dari satu file EML/MBOX | `volume_id`, `path`, `limit<=50` | pesan + attachment |
-| `run_triage` | Jalankan triage read-only | `quick=true`, `source_id?` | flags, suspicious, mismatch, encrypted, interesting, deleted |
-| `grep_raw` | Raw scan byte volume (Aho-Corasick) | `pattern`/`patterns`, `limit<=100` | hit offset + context |
-| `get_report` | Ambil report case | `format="json"|"markdown"|"html"` | report |
+| `case_state` | Info case terbuka, versi, status indexing, ringkasan source+volume, status LUKS, jumlah node, timestamp triage terakhir | — | JSON state + source/volume ringkas |
+| `get_overview` | KPI, tipe file, ukuran, histogram per volume, file terbesar/terbaru, ringkasan triage | `source_id?` | JSON overview ringkas |
+| `list_tree` | Isi satu folder | `volume_id`, `path="/"`, `limit=25`, `cursor?` | entry: nama, path, kind, size, mtime, deleted |
+| `search` | Cari nama/path dan/atau isi file | `q`, `mode="all"|"name"|"content"`, `source_id?`, `volume_id?`, `limit=25`, `cursor?` | daftar node + snippet (hanya mode content) |
+| `read_file` | Baca file dengan mode terbatas | `volume_id`, `path`, `mode="text"|"hex"|"strings"|"email"`, `offset?`, `length?`, `limit?` | metadata file + konten/string/email terbatas + `truncated` |
+| `timeline` | Event timeline (mtime) | `from?`, `to?`, `source_id?`, `deleted?`, `limit=25`, `cursor?` | event ringkas: waktu, path, size, source |
+| `run_triage` | Jalankan triage read-only, ringkasan saja | `quick=true`, `source_id?` | counts per kategori + catatan + maks 5 item teratas per kategori |
+| `triage_findings` | Drill-down temuan triage | `type="flags"|"suspicious"|"mismatch"|"encrypted"|"interesting"|"deleted"`, `q?`, `source_id?`, `limit=25`, `cursor?` | daftar finding ringkas, paginated |
+| `grep_raw` | Raw scan byte volume (Aho-Corasick) | `pattern`/`patterns`, `source_id?`, `volume_id?`, `limit=20`, `context_bytes?` | offset + context pendek (opsional, maks 64 B) |
+| `list_artifacts` | Artifacts: email, web, deleted, carved | `type`, `subtype?`, `q?`, `source_id?`, `limit=25`, `cursor?` | daftar artifact ringkas |
+| `list_annotations` | Tag dan catatan analis | `kind="tag"|"note"`, `q?`, `node_id?`, `limit=25`, `cursor?` | daftar annotation + path/node |
+
+Tool lama yang digabung/dihapus: `list_sources` → `case_state`; `search_names` +
+`search_content` → `search`; `read_text` + `read_hex` + `get_strings` +
+`read_email` → `read_file`; `list_tags` + `list_notes` → `list_annotations`;
+`timeline_cluster` dan `get_file_info` dihapus (metadata ada di `list_tree` /
+`read_file`); `get_report` dihapus dari daftar tool — report lengkap tetap
+tersedia lewat CLI/export atau resource on-demand, bukan dump ke konteks agent.
 
 **Tools tulis (auto-allow)**
 
 | Tool | Fungsi | Input |
 |---|---|---|
-| `add_tag` | Tambah tag ke node | `node_id`, `label` |
+| `add_tag` | Tambah tag ke node (idempoten) | `node_id`, `label` |
 | `add_note` | Tambah catatan analis | `node_id`, `body` |
-| `delete_note` | Hapus catatan | `note_id` |
 
 **Resources & prompts**
-- Resource: `forlite://case/summary`, `forlite://case/state`,
-  `forlite://case/sources`, `forlite://case/overview`,
-  `forlite://case/triage`, `forlite://case/timeline-cluster`,
-  `forlite://case/notes`, template `forlite://case/tree/{volume_id}`.
-- Prompt: `triage_case`, `timeline_summary`, `artifact_review`, `find_flag`.
+- Resource on-demand (tidak auto-inject konten besar):
+  `forlite://case/summary` (state + overview + sources ringkas),
+  `forlite://case/triage/latest` (ringkasan triage terakhir),
+  `forlite://case/notes` (catatan analis ringkas).
+- Prompt singkat (maks 3): `triage_case`, `timeline_summary`,
+  `artifact_review`. `find_flag` tidak perlu prompt terpisah karena alur
+  `search`/`read_file` sudah jelas di server instructions.
 
 **Batas, keamanan, audit**
-- Batas output: list 200 (maks 500), teks 64 KB, hex 4 KB; hasil yang dipotong
-  memberi flag `truncated`. Tool berat (`grep_raw`, `run_triage`, `read_text`)
-  dibatasi keras.
+- Batas output mengikuti Prinsip efisiensi token di atas: default kecil,
+  `truncated` + cursor selalu ada saat dipotong. Tool berat (`grep_raw`,
+  `run_triage`, `read_file`) dibatasi keras; `run_triage` tidak pernah
+  mengembalikan daftar lengkap secara default.
 - Tool tidak menerima/mengembalikan passphrase atau kunci LUKS. Evidence tidak
   pernah ditulis.
 - Audit log JSONL di folder case (`mcp_audit.jsonl`): waktu, nama tool, argumen
-  tanpa rahasia, ukuran hasil, durasi, status.
+  tanpa rahasia (argumen dipotong bila panjang), ukuran hasil, durasi, status.
 
 **Sekali klik Run MCP + auto-connect ke harness**
 - Tombol/dialog MCP di UI menampilkan status server + case terbuka, mendeteksi
@@ -1158,8 +1182,9 @@ hanya loopback.
 **Test yang direncanakan**
 - `crates/formcp` unit/integration dengan case sintetis dan MCP stdio client
   lokal (tanpa tool eksternal): binding ke case terbuka, error saat tidak ada
-  case, batas output/truncated, tool tulis hanya mengubah tag/note di case DB,
-  audit log, dan merge/backup config harness di temp dir.
+  case, batas output/truncated/pagination, `run_triage` summary-only,
+  `triage_findings` drill-down, tool tulis hanya mengubah/menambah tag/note di
+  case DB, audit log, dan merge/backup config harness di temp dir.
 - Tetap offline dan hanya loopback.
 
 ### M13 — Tauri desktop app (setelah MX, sebelum Mx)

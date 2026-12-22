@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 pub const KIND_FILE: u8 = 1;
 pub const KIND_DIR: u8 = 2;
@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS hash_cache (
   node_id     INTEGER PRIMARY KEY REFERENCES node(id) ON DELETE CASCADE,
   size        INTEGER NOT NULL,
   sha256      TEXT    NOT NULL,
+  sha1        TEXT    NOT NULL DEFAULT '',
   md5         TEXT    NOT NULL,
   computed_at INTEGER NOT NULL
 );
@@ -177,6 +178,7 @@ pub struct HashCacheRec {
     pub node_id: i64,
     pub size: i64,
     pub sha256: String,
+    pub sha1: String,
     pub md5: String,
     pub computed_at: i64,
 }
@@ -294,6 +296,7 @@ impl Db {
         ensure_column(&conn, "volume", "name", "TEXT")?;
         ensure_column(&conn, "volume", "map_json", "TEXT")?;
         ensure_column(&conn, "volume", "luks_json", "TEXT")?;
+        ensure_column(&conn, "hash_cache", "sha1", "TEXT NOT NULL DEFAULT ''")?;
         let db = Self { conn };
         db.conn.execute(
             "INSERT OR REPLACE INTO meta(k,v) VALUES('schema_version', ?1)",
@@ -322,15 +325,16 @@ impl Db {
         let row = self
             .conn
             .query_row(
-                "SELECT node_id, size, sha256, md5, computed_at FROM hash_cache WHERE node_id=?1",
+                "SELECT node_id, size, sha256, sha1, md5, computed_at FROM hash_cache WHERE node_id=?1",
                 params![node_id],
                 |r| {
                     Ok(HashCacheRec {
                         node_id: r.get(0)?,
                         size: r.get(1)?,
                         sha256: r.get(2)?,
-                        md5: r.get(3)?,
-                        computed_at: r.get(4)?,
+                        sha1: r.get(3)?,
+                        md5: r.get(4)?,
+                        computed_at: r.get(5)?,
                     })
                 },
             )
@@ -343,12 +347,13 @@ impl Db {
         node_id: i64,
         size: i64,
         sha256: &str,
+        sha1: &str,
         md5: &str,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO hash_cache(node_id, size, sha256, md5, computed_at)
-             VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![node_id, size, sha256, md5, now_secs()],
+            "INSERT OR REPLACE INTO hash_cache(node_id, size, sha256, sha1, md5, computed_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![node_id, size, sha256, sha1, md5, now_secs()],
         )?;
         Ok(())
     }

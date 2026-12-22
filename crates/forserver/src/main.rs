@@ -1033,14 +1033,17 @@ async fn api_fileinfo(
             })
             .collect();
         let cached = case.db.get_hash_cache(node.id)?;
-        let hash = cached.filter(|h| h.size == node.size).map(|h| {
-            json!({
-                "sha256": h.sha256,
-                "md5": h.md5,
-                "size": h.size,
-                "computed_at": h.computed_at,
-            })
-        });
+        let hash = cached
+            .filter(|h| h.size == node.size && !h.sha1.is_empty())
+            .map(|h| {
+                json!({
+                    "sha256": h.sha256,
+                    "sha1": h.sha1,
+                    "md5": h.md5,
+                    "size": h.size,
+                    "computed_at": h.computed_at,
+                })
+            });
         Ok(json!({
             "node": node_json(&node),
             "volume_id": vol.id,
@@ -1069,9 +1072,10 @@ async fn api_hash(
             anyhow::bail!("cannot hash a directory");
         }
         if let Some(h) = case.db.get_hash_cache(node.id)? {
-            if h.size == node.size {
+            if h.size == node.size && !h.sha1.is_empty() {
                 return Ok(json!({
                     "sha256": h.sha256,
+                    "sha1": h.sha1,
                     "md5": h.md5,
                     "size": h.size,
                     "computed_at": h.computed_at,
@@ -1083,11 +1087,12 @@ async fn api_hash(
             .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
         let key = case.keys.get(&vol.id).cloned();
         let view = ops::open_view_with_key(&img, &vol, key.as_ref())?;
-        let (sha256, md5) = inspect::hash_view(&view, node.size.max(0) as u64)?;
+        let (sha256, sha1, md5) = inspect::hash_view(&view, node.size.max(0) as u64)?;
         case.db
-            .put_hash_cache(node.id, node.size, &sha256, &md5)?;
+            .put_hash_cache(node.id, node.size, &sha256, &sha1, &md5)?;
         Ok(json!({
             "sha256": sha256,
+            "sha1": sha1,
             "md5": md5,
             "size": node.size,
             "computed_at": forcore::db::now_secs(),

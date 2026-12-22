@@ -5,6 +5,7 @@ use std::io::Read;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::archive;
@@ -230,10 +231,11 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-// ---------------- streaming hash (SHA-256 + MD5) ----------------
+// ---------------- streaming hash (SHA-256 + SHA-1 + MD5) ----------------
 
-pub fn hash_view(view: &View<'_>, size: u64) -> Result<(String, String)> {
+pub fn hash_view(view: &View<'_>, size: u64) -> Result<(String, String, String)> {
     let mut sha = Sha256::new();
+    let mut sha1 = Sha1::new();
     let mut md5 = Md5::new();
     let mut buf = vec![0u8; 1024 * 1024];
     let mut pos = 0u64;
@@ -253,11 +255,13 @@ pub fn hash_view(view: &View<'_>, size: u64) -> Result<(String, String)> {
             break;
         }
         sha.update(&buf[..got]);
+        sha1.update(&buf[..got]);
         md5.update(&buf[..got]);
         pos += got as u64;
     }
     let sha_hex: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok((sha_hex, md5.finish_hex()))
+    let sha1_hex: String = sha1.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((sha_hex, sha1_hex, md5.finish_hex()))
 }
 
 /// Small RFC 1321 MD5 implementation (avoids an extra crate).

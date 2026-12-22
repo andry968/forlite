@@ -156,6 +156,7 @@ export type Content = {
 
 export type HashInfo = {
   sha256: string;
+  sha1: string;
   md5: string;
   size: number;
   computed_at: number;
@@ -275,6 +276,7 @@ export type FlagLocation = {
 export type FlagFinding = {
   value: string;
   prefix: string;
+  confidence?: "high" | "candidate";
   source_id: number;
   volume_id: number;
   volume_label?: string;

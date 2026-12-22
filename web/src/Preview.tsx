@@ -78,6 +78,7 @@ export function Preview({
   const initialized = useRef(false);
 
   const [hashBusy, setHashBusy] = useState(false);
+  const [hashesHidden, setHashesHidden] = useState(false);
 
   const [meta, setMeta] = useState<MetadataReport | null>(null);
   const [metaLoading, setMetaLoading] = useState(false);
@@ -286,14 +287,24 @@ export function Preview({
     setHashBusy(true);
     try {
       const params = new URLSearchParams({ volume_id: String(volumeId), path: n.path });
-      const h = await api<{ sha256: string; md5: string; size: number; computed_at: number; cached: boolean }>(
+      const h = await api<{ sha256: string; sha1: string; md5: string; size: number; computed_at: number; cached: boolean }>(
         `/api/hash?${params.toString()}`
       );
       setInfo((prev) =>
         prev
-          ? { ...prev, hash: { sha256: h.sha256, md5: h.md5, size: h.size, computed_at: h.computed_at } }
+          ? {
+              ...prev,
+              hash: {
+                sha256: h.sha256,
+                sha1: h.sha1,
+                md5: h.md5,
+                size: h.size,
+                computed_at: h.computed_at,
+              },
+            }
           : prev
       );
+      setHashesHidden(false);
     } catch (e) {
       onError(String(e).replace(/^Error:\s*/, ""));
     } finally {
@@ -519,24 +530,60 @@ export function Preview({
           </div>
         </div>
         <div className="pv-group">
-          <div className="pv-group-title">Hash</div>
+          <div className="pv-group-title pv-hash-title">
+            <span>Hash</span>
+            {info?.hash && (
+              <button
+                className="icon-btn pv-eye-btn"
+                onClick={() => setHashesHidden((v) => !v)}
+                aria-label={hashesHidden ? "Show hashes" : "Hide hashes"}
+                aria-pressed={hashesHidden}
+                title={hashesHidden ? "Show hashes" : "Hide hashes"}
+              >
+                {hashesHidden ? (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                    <path d="M1 1l22 22" />
+                  </svg>
+                ) : (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
+              </button>
+            )}
+          </div>
           {info?.hash ? (
-            <div className="pv-hash-list">
-              <div className="pv-hash-row">
-                <label>SHA-256</label>
-                <span className="mono hash-val" title={info.hash.sha256}>{info.hash.sha256}</span>
-                <button className="btn small" onClick={() => void copyText(info.hash!.sha256)} title="Copy SHA-256">
-                  Copy
-                </button>
+            hashesHidden ? (
+              <span className="muted small">Hashes hidden.</span>
+            ) : (
+              <div className="pv-hash-list">
+                <div className="pv-hash-row">
+                  <label>SHA-256</label>
+                  <span className="mono hash-val" title={info.hash.sha256}>{info.hash.sha256}</span>
+                  <button className="btn small" onClick={() => void copyText(info.hash!.sha256)} title="Copy SHA-256">
+                    Copy
+                  </button>
+                </div>
+                <div className="pv-hash-row">
+                  <label>SHA-1</label>
+                  <span className="mono hash-val" title={info.hash.sha1}>{info.hash.sha1}</span>
+                  <button className="btn small" onClick={() => void copyText(info.hash!.sha1)} title="Copy SHA-1">
+                    Copy
+                  </button>
+                </div>
+                <div className="pv-hash-row">
+                  <label>MD5</label>
+                  <span className="mono hash-val" title={info.hash.md5}>{info.hash.md5}</span>
+                  <button className="btn small" onClick={() => void copyText(info.hash!.md5)} title="Copy MD5">
+                    Copy
+                  </button>
+                </div>
               </div>
-              <div className="pv-hash-row">
-                <label>MD5</label>
-                <span className="mono hash-val" title={info.hash.md5}>{info.hash.md5}</span>
-                <button className="btn small" onClick={() => void copyText(info.hash!.md5)} title="Copy MD5">
-                  Copy
-                </button>
-              </div>
-            </div>
+            )
           ) : (
             <div className="pv-hash-row">
               <span className="muted small">

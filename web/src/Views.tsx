@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   api,
   apiText,
@@ -472,18 +472,29 @@ function useDomListNav(active: boolean, selector: string) {
         (el) => el.offsetParent !== null
       );
       if (rows.length === 0) return;
+      const curFromDom = () => {
+        const sel = rows.findIndex((r) => r.classList.contains("selected"));
+        if (sel >= 0) return sel;
+        const kbd = rows.findIndex((r) => r.classList.contains("kbd-sel"));
+        if (kbd >= 0) return kbd;
+        return cursorRef.current;
+      };
       if (e.key === "Enter") {
-        if (cursorRef.current >= 0 && cursorRef.current < rows.length) {
+        const cur = curFromDom();
+        if (cur >= 0 && cur < rows.length) {
           e.preventDefault();
-          rows[cursorRef.current].click();
+          rows[cur].click();
         }
         return;
       }
       e.preventDefault();
       prevRef.current?.classList.remove("kbd-sel");
-      let idx = cursorRef.current;
-      if (idx < 0 || idx >= rows.length) idx = 0;
-      else idx = e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
+      let idx = curFromDom();
+      if (idx < 0 || idx >= rows.length) {
+        idx = e.key === "ArrowDown" ? 0 : rows.length - 1;
+      } else {
+        idx = e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
+      }
       cursorRef.current = idx;
       const row = rows[idx];
       row.classList.add("kbd-sel");
@@ -512,6 +523,7 @@ export function TimelineView({
   seeInMain,
   openMenu,
   kbdActive,
+  selected,
 }: {
   events: TimelineEvent[] | null;
   mode: "list" | "cluster";
@@ -527,6 +539,7 @@ export function TimelineView({
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
   kbdActive: boolean;
+  selected: { node: Node; volumeId: number } | null;
 }) {
   useDomListNav(kbdActive && mode === "list", '[data-scope="timeline"] .row');
   const [fromInput, setFromInput] = useState(range ? toLocalInput(range.from) : "");
@@ -683,10 +696,16 @@ export function TimelineView({
             <tbody>
               {events.map((ev) => {
                 const n = toNode(ev);
+                const isSelected =
+                  selected != null &&
+                  selected.volumeId === ev.volume_id &&
+                  selected.node.id === ev.node_id;
                 return (
                   <tr
                     key={`${ev.volume_id}-${ev.node_id}`}
-                    className={"row" + (ev.deleted ? " deleted" : "")}
+                    className={
+                      "row" + (ev.deleted ? " deleted" : "") + (isSelected ? " selected" : "")
+                    }
                     {...rowProps(() => onOpen(n))}
                     onContextMenu={(e) =>
                       openMenu(e, {
@@ -1070,6 +1089,30 @@ export function TriageView({
   const mismatch = res?.mismatch ?? [];
   const encrypted = res?.encrypted ?? [];
   const interesting = res?.interesting ?? [];
+  const allFlags = res?.flags ?? [];
+  const flags = allFlags.filter((f) => (f.confidence ?? "high") === "high");
+  const flagCandidates = allFlags.filter((f) => f.confidence === "candidate");
+  const renderFlagRow = (f: FlagFinding, i: number, candidate = false) => {
+    const n = flagNode(f);
+    return (
+      <div
+        key={`${f.value}-${i}`}
+        className={"triage-row" + (n ? " clickable" : "")}
+        {...(n ? rowProps(() => openFlag(f)) : {})}
+        title={n ? "Click to open the file" : ""}
+        onContextMenu={(e) =>
+          openMenu(e, {
+            copyText: f.value,
+            extra: [seeInMainItem(n, seeInMain)],
+          })
+        }
+      >
+        <code className="flag-val">{f.value}</code>
+        {candidate && <span className="reason-chip warn">candidate</span>}
+        <span className="muted small">{flagLocationText(f)}</span>
+      </div>
+    );
+  };
   const [rulesOpen, setRulesOpen] = useState(false);
 
   return (
@@ -1119,28 +1162,17 @@ export function TriageView({
             </div>
           )}
           <div className="triage-sec">
-            <h3>Flags ({res.flags.length})</h3>
-            {res.flags.length === 0 && <div className="muted small pad">(no flags found)</div>}
-            {res.flags.map((f, i) => {
-              const n = flagNode(f);
-              return (
-                <div
-                  key={`${f.value}-${i}`}
-                  className={"triage-row" + (n ? " clickable" : "")}
-                  {...(n ? rowProps(() => openFlag(f)) : {})}
-                  title={n ? "Click to open the file" : ""}
-                  onContextMenu={(e) =>
-                    openMenu(e, {
-                      copyText: f.value,
-                      extra: [seeInMainItem(n, seeInMain)],
-                    })
-                  }
-                >
-                  <code className="flag-val">{f.value}</code>
-                  <span className="muted small">{flagLocationText(f)}</span>
-                </div>
-              );
-            })}
+            <h3>Flags ({flags.length})</h3>
+            {flags.length === 0 && <div className="muted small pad">(no flags found)</div>}
+            {flags.map((f, i) => renderFlagRow(f, i))}
+          </div>
+          <div className="triage-sec">
+            <h3>Flag candidates ({flagCandidates.length})</h3>
+            <div className="muted small pad">
+              Possible `prefix{"{body}"}` patterns from unknown prefixes. Verify before treating as flags.
+            </div>
+            {flagCandidates.length === 0 && <div className="muted small pad">(no flag candidates)</div>}
+            {flagCandidates.map((f, i) => renderFlagRow(f, i, true))}
           </div>
           <div className="triage-sec">
             <h3>Suspicious names ({res.suspicious.length})</h3>
@@ -2130,6 +2162,13 @@ const CHART_COLORS = [
   "var(--chart-7)",
 ];
 
+function fmtGap(sec: number): string {
+  if (sec >= 14 * 86400) return `${Math.max(1, Math.round(sec / (7 * 86400)))}w`;
+  if (sec >= 86400) return `${Math.max(1, Math.round(sec / 86400))}d`;
+  if (sec >= 3600) return `${Math.max(1, Math.round(sec / 3600))}h`;
+  return `${Math.max(1, Math.round(sec / 60))}m`;
+}
+
 function activityTick(sec: number, hourly: boolean, daily: boolean) {
   const d = new Date(sec * 1000);
   const p = (x: number) => String(x).padStart(2, "0");
@@ -2157,6 +2196,7 @@ export function OverviewView({
   onSourceFilter,
   onOpen,
   onGoto,
+  onDrill,
   openMenu,
 }: {
   data: Overview | null;
@@ -2170,9 +2210,18 @@ export function OverviewView({
     p: "main" | "timeline" | "artifacts" | "annotations" | "triage" | "report",
     sub?: "tags" | "notes"
   ) => void;
+  onDrill: (from: number, to: number) => void;
   openMenu: OpenMenu;
 }) {
   const [extOpen, setExtOpen] = useState(false);
+  const [tlTip, setTlTip] = useState<{
+    start: number;
+    end: number;
+    allocated: number;
+    deleted: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const [srcMenuOpen, setSrcMenuOpen] = useState(false);
   const [srcDraft, setSrcDraft] = useState<number | null>(null);
   const srcMenuRef = useRef<HTMLDivElement>(null);
@@ -2282,6 +2331,30 @@ export function OverviewView({
       : selectedSource?.path ?? `Source #${sourceFilter}`;
 
   const errorSources = data.source_states.filter((s) => s.state === "error");
+
+  const timelineItems: Array<
+    | { kind: "bucket"; b: (typeof hist)[number]; index: number }
+    | { kind: "gap"; from: number; to: number; secs: number; key: string }
+  > = [];
+  hist.forEach((b, index) => {
+    if (index > 0) {
+      const prev = hist[index - 1];
+      const gapSecs = b.start - prev.end;
+      if (gapSecs > 0) {
+        timelineItems.push({
+          kind: "gap",
+          from: prev.end,
+          to: b.start,
+          secs: gapSecs,
+          key: `gap-${prev.end}-${b.start}`,
+        });
+      }
+    }
+    timelineItems.push({ kind: "bucket", b, index });
+  });
+  const timelineCols = timelineItems
+    .map((it) => (it.kind === "gap" ? "minmax(18px, 0.55fr)" : "minmax(26px, 1fr)"))
+    .join(" ");
 
   if (data.sources === 0) {
     return (
@@ -2406,7 +2479,7 @@ export function OverviewView({
               {data.timeline_min && data.timeline_max
                 ? `${fmtTime(data.timeline_min)} → ${fmtTime(data.timeline_max)}`
                 : "No dated files"}{" "}
-              · activity buckets, idle gaps skipped
+              · activity buckets, idle gaps marked · click a bar to open Timeline
             </div>
           </div>
           <div className="tl-legend small">
@@ -2425,21 +2498,84 @@ export function OverviewView({
             <div className="tl-scroll">
               <div
                 className="tl-plot"
-                style={{ gridTemplateColumns: `repeat(${hist.length}, minmax(26px, 1fr))` }}
-                role="img"
+                style={{ gridTemplateColumns: timelineCols }}
+                role="group"
                 aria-label="Timeline activity by active bucket"
               >
-                {hist.map((b, i) => {
+                {timelineItems.map((it) => {
+                  if (it.kind === "gap") {
+                    return (
+                      <div
+                        key={it.key}
+                        className="tl-gap"
+                        title={`No dated files between ${fmtTime(it.from)} and ${fmtTime(it.to)} (${fmtGap(it.secs)} gap)`}
+                        aria-hidden="true"
+                      >
+                        <div className="tl-gap-area">
+                          <span className="tl-gap-badge">{fmtGap(it.secs)} gap</span>
+                        </div>
+                        <div className="tl-gap-tick" />
+                      </div>
+                    );
+                  }
+                  const { b, index } = it;
                   const total = b.allocated + b.deleted;
                   const h = Math.max(2, (total / histMax) * 100);
                   const tick = activityTick(b.start, hourly, daily);
-                  const show = hist.length <= 16 || i % labelEvery === 0 || i === hist.length - 1;
+                  const show = hist.length <= 16 || index % labelEvery === 0 || index === hist.length - 1;
                   const rangeEnd = b.end > b.start + 60 ? ` – ${fmtTime(b.end)}` : "";
+                  // Timeline query is inclusive; subtract 1s except for the last
+                  // bucket (whose end is timeline_max and must be included).
+                  const drillTo = index === hist.length - 1 ? b.end : Math.max(b.start, b.end - 1);
+                  const drill = () => onDrill(b.start, drillTo);
+                  const showTip = (e: ReactMouseEvent) =>
+                    setTlTip({
+                      start: b.start,
+                      end: b.end,
+                      allocated: b.allocated,
+                      deleted: b.deleted,
+                      x: e.clientX,
+                      y: e.clientY,
+                    });
+                  const active =
+                    tlTip != null &&
+                    tlTip.start === b.start &&
+                    tlTip.end === b.end &&
+                    tlTip.allocated === b.allocated &&
+                    tlTip.deleted === b.deleted;
                   return (
                     <div
                       key={b.start}
-                      className="tl-col"
-                      title={`${fmtTime(b.start)}${rangeEnd}: ${b.allocated.toLocaleString()} allocated${b.deleted ? `, ${b.deleted.toLocaleString()} deleted` : ""}`}
+                      className={"tl-col clickable" + (active ? " active" : "")}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${fmtTime(b.start)}${rangeEnd}: ${b.allocated.toLocaleString()} allocated, ${b.deleted.toLocaleString()} deleted`}
+                      onMouseMove={showTip}
+                      onMouseEnter={showTip}
+                      onMouseLeave={() => setTlTip(null)}
+                      onFocus={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setTlTip({
+                          start: b.start,
+                          end: b.end,
+                          allocated: b.allocated,
+                          deleted: b.deleted,
+                          x: r.left + r.width / 2,
+                          y: r.top,
+                        });
+                      }}
+                      onBlur={() => setTlTip(null)}
+                      onClick={() => {
+                        setTlTip(null);
+                        drill();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setTlTip(null);
+                          drill();
+                        }
+                      }}
                     >
                       <div className="tl-bar-area">
                         <div className="tl-bar" style={{ height: `${h}%` }}>
@@ -2467,6 +2603,20 @@ export function OverviewView({
           </div>
         )}
       </section>
+      {tlTip && (
+        <div className="cluster-tip" style={{ left: tlTip.x + 14, top: tlTip.y + 14 }}>
+          <div className="mono"><b>Activity bucket</b></div>
+          <div className="mono">
+            {fmtTime(tlTip.start)} → {fmtTime(tlTip.end)}
+          </div>
+          <div>
+            <b>{(tlTip.allocated + tlTip.deleted).toLocaleString()}</b> files ·{" "}
+            {tlTip.allocated.toLocaleString()} allocated ·{" "}
+            {tlTip.deleted.toLocaleString()} deleted
+          </div>
+          <div className="muted small">Click to drill to Timeline</div>
+        </div>
+      )}
 
       <div className="overview-grid">
         <section className="ov-card ov-chart-card">
