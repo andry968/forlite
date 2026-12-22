@@ -5,7 +5,7 @@ members = ["crates/forcore", "crates/forcli", "crates/forserver", "crates/formcp
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [profile.release]
 opt-level = 3
