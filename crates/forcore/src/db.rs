@@ -580,6 +580,138 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Paged variant for MCP `list_tree`: order `name COLLATE NOCASE, id`.
+    pub fn list_dir_page(
+        &self,
+        volume_id: i64,
+        parent_path: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<NodeRec>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {NODE_COLS} FROM node WHERE volume_id=?1 AND parent_path=?2 AND deleted=0
+             ORDER BY name COLLATE NOCASE, id LIMIT ?3 OFFSET ?4"
+        ))?;
+        let rows = stmt.query_map(
+            params![volume_id, parent_path, limit as i64, offset as i64],
+            node_from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Paged name search (MCP `search` mode=name).
+    pub fn search_name_page(
+        &self,
+        source_id: Option<i64>,
+        volume_id: Option<i64>,
+        needle: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<ContentHit>> {
+        let pat = format!("%{}%", needle);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted, n.volume_id, v.source_id
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE (n.path LIKE ?1 ESCAPE '\\' OR n.name LIKE ?1 ESCAPE '\\')
+               AND (?2 IS NULL OR v.source_id = ?2)
+               AND (?3 IS NULL OR n.volume_id = ?3)
+             ORDER BY n.path COLLATE NOCASE, n.id LIMIT ?4 OFFSET ?5"
+        ))?;
+        let rows = stmt.query_map(
+            params![pat, source_id, volume_id, limit as i64, offset as i64],
+            |r| {
+                Ok(ContentHit {
+                    node: node_from_row(r)?,
+                    volume_id: r.get(14)?,
+                    source_id: r.get(15)?,
+                    snippet: String::new(),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Paged content search with snippet (MCP `search` mode=content).
+    pub fn search_content_page(
+        &self,
+        source_id: Option<i64>,
+        volume_id: Option<i64>,
+        match_query: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<ContentHit>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted,
+                    n.volume_id, v.source_id,
+                    snippet(node_fts, 1, '[', ']', '…', 12)
+             FROM node_fts
+             JOIN node n ON n.id = node_fts.rowid
+             JOIN volume v ON v.id = n.volume_id
+             WHERE node_fts MATCH ?1
+               AND (?2 IS NULL OR v.source_id = ?2)
+               AND (?3 IS NULL OR n.volume_id = ?3)
+             ORDER BY n.path COLLATE NOCASE, n.id LIMIT ?4 OFFSET ?5",
+        )?;
+        let rows = stmt.query_map(
+            params![match_query, source_id, volume_id, limit as i64, offset as i64],
+            |r| {
+                Ok(ContentHit {
+                    node: node_from_row(r)?,
+                    volume_id: r.get(14)?,
+                    source_id: r.get(15)?,
+                    snippet: r.get(16)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Paged combined name+content search (MCP `search` mode=all), deduped by node.
+    pub fn search_all_page(
+        &self,
+        source_id: Option<i64>,
+        volume_id: Option<i64>,
+        needle: &str,
+        match_query: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<ContentHit>> {
+        let pat = format!("%{}%", needle);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT n.id, n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted, n.volume_id, v.source_id
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE n.id IN (
+               SELECT n2.id FROM node n2 JOIN volume v2 ON v2.id = n2.volume_id
+               WHERE (n2.path LIKE ?1 ESCAPE '\\' OR n2.name LIKE ?1 ESCAPE '\\')
+                 AND (?2 IS NULL OR v2.source_id = ?2)
+                 AND (?3 IS NULL OR n2.volume_id = ?3)
+               UNION
+               SELECT node_fts.rowid FROM node_fts
+               JOIN node n3 ON n3.id = node_fts.rowid
+               JOIN volume v3 ON v3.id = n3.volume_id
+               WHERE node_fts MATCH ?4
+                 AND (?2 IS NULL OR v3.source_id = ?2)
+                 AND (?3 IS NULL OR n3.volume_id = ?3)
+             )
+             ORDER BY n.path COLLATE NOCASE, n.id LIMIT ?5 OFFSET ?6"
+        ))?;
+        let rows = stmt.query_map(
+            params![pat, source_id, volume_id, match_query, limit as i64, offset as i64],
+            |r| {
+                Ok(ContentHit {
+                    node: node_from_row(r)?,
+                    volume_id: r.get(14)?,
+                    source_id: r.get(15)?,
+                    snippet: String::new(),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn find_path(&self, volume_id: i64, path: &str) -> Result<Option<NodeRec>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {NODE_COLS} FROM node WHERE volume_id=?1 AND path=?2 LIMIT 1"
@@ -753,6 +885,67 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Paged timeline query for MCP `timeline`; order `mtime DESC, node_id DESC`.
+    pub fn timeline_page(
+        &self,
+        source_id: Option<i64>,
+        volume_id: Option<i64>,
+        from: i64,
+        to: i64,
+        include_deleted: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<TimelineRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT n.id, n.volume_id, v.source_id, v.idx, v.name,
+                    n.inode, n.name, n.path, n.kind, n.size, n.mode, n.uid, n.gid,
+                    n.atime, n.mtime, n.ctime, n.crtime, n.deleted
+             FROM node n JOIN volume v ON v.id = n.volume_id
+             WHERE n.mtime >= ?1 AND n.mtime <= ?2
+               AND (?3 IS NULL OR v.source_id = ?3)
+               AND (?4 IS NULL OR n.volume_id = ?4)
+               AND n.kind = 1
+               AND (?5 = 1 OR n.deleted = 0)
+               AND n.mtime > 0
+             ORDER BY n.mtime DESC, n.id DESC
+             LIMIT ?6 OFFSET ?7",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                from,
+                to,
+                source_id,
+                volume_id,
+                include_deleted as i64,
+                limit as i64,
+                offset as i64
+            ],
+            |r| {
+                Ok(TimelineRow {
+                    id: r.get(0)?,
+                    volume_id: r.get(1)?,
+                    source_id: r.get(2)?,
+                    vol_idx: r.get(3)?,
+                    vol_name: r.get(4)?,
+                    inode: r.get(5)?,
+                    name: r.get(6)?,
+                    path: r.get(7)?,
+                    kind: r.get(8)?,
+                    size: r.get(9)?,
+                    mode: r.get(10)?,
+                    uid: r.get(11)?,
+                    gid: r.get(12)?,
+                    atime: r.get(13)?,
+                    mtime: r.get(14)?,
+                    ctime: r.get(15)?,
+                    crtime: r.get(16)?,
+                    deleted: r.get::<_, i64>(17)? != 0,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Daftar file terhapus (`node.deleted=1`, kind=1) lintas source untuk
     /// Artifacts > Deleted (M10). `q` mencocokkan path atau nama file
     /// case-insensitive. Mengembalikan (total, halaman baris).
@@ -761,6 +954,17 @@ impl Db {
         source_id: Option<i64>,
         q: Option<&str>,
         limit: usize,
+    ) -> Result<(i64, Vec<DeletedRow>)> {
+        self.deleted_files_page(source_id, q, limit, 0)
+    }
+
+    /// Paged deleted files for MCP `list_artifacts(type=deleted)`.
+    pub fn deleted_files_page(
+        &self,
+        source_id: Option<i64>,
+        q: Option<&str>,
+        limit: usize,
+        offset: usize,
     ) -> Result<(i64, Vec<DeletedRow>)> {
         let pat = q
             .map(str::trim)
@@ -785,9 +989,9 @@ impl Db {
                AND (?1 IS NULL OR v.source_id = ?1)
                AND (?2 IS NULL OR lower(n.path) LIKE ?2 OR lower(n.name) LIKE ?2)
              ORDER BY n.mtime DESC, n.id DESC
-             LIMIT ?3",
+             LIMIT ?3 OFFSET ?4",
         )?;
-        let rows = stmt.query_map(params![source_id, pat, limit as i64], |r| {
+        let rows = stmt.query_map(params![source_id, pat, limit as i64, offset as i64], |r| {
             Ok(DeletedRow {
                 node: NodeRec {
                     id: r.get(0)?,

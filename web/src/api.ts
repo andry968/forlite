@@ -640,6 +640,42 @@ export type WebScan = {
   truncated: boolean;
 };
 
+// ---------------- M12 MCP setup ----------------
+
+export type McpHarnessInfo = {
+  id: string;
+  name: string;
+  installed: boolean;
+  connected: boolean;
+  config_path: string;
+  format: string;
+};
+export type McpSnippet = { label: string; language: string; content: string };
+export type McpStatus = {
+  port: number;
+  state_file: string;
+  case_open: boolean;
+  case?: { id: string; title: string; path: string };
+  command: string;
+  env_var: string;
+  manual: { command: string; args: string[]; env: Record<string, string> };
+  harnesses: McpHarnessInfo[];
+  snippets: McpSnippet[];
+  print_config_command: string;
+};
+export type McpInstallOutcome = {
+  harness: string;
+  name: string;
+  path: string;
+  changed: boolean;
+  backup?: string;
+  error?: string;
+};
+export type McpInstallResult = {
+  results: McpInstallOutcome[];
+  harnesses: McpHarnessInfo[];
+};
+
 export const token = new URLSearchParams(location.search).get("token") ?? "";
 
 export function carvedRawUrl(volumeId: number, offset: number, size: number, kind: string): string {
@@ -677,6 +713,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const j = await res.json();
       if (j?.error) msg = j.error;
+      else if (j?.message) msg = j.message;
     } catch {
       try {
         msg = await res.text();
@@ -702,6 +739,7 @@ export async function apiText(path: string, init?: RequestInit): Promise<{ text:
     try {
       const j = await res.json();
       if (j?.error) msg = j.error;
+      else if (j?.message) msg = j.message;
     } catch {
       try {
         msg = await res.text();

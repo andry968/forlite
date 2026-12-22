@@ -97,7 +97,7 @@ forensik/CTF:
     seluruh overview. Data dari `/api/overview` yang ringan dan di-cache;
     grafik SVG inline tanpa library chart berat; palet warna bervariasi dan
     cerah (bukan semua biru/pastel). Disetujui user.
-18. **Urutan roadmap**: **M5–M11 selesai, lalu M12 (MCP server), M13 (Tauri desktop app), dan M14 (Desktop features & Shortcuts).** Urutan selanjutnya: M12 → M13 → M14.
+18. **Urutan roadmap**: **M5–M12 selesai, lalu M13 (Tauri desktop app), dan M14 (Desktop features & Shortcuts).** Urutan selanjutnya: M13 → M14.
     milestone dan tidak dijadwalkan.
 19. **Context menu klik kanan custom**: menu dasar ada **Copy** dan **Select
     all**; select all **hanya berlaku di section tempat klik kanan** (scope
@@ -157,7 +157,7 @@ crates/forcore/   library inti (tanpa UI)
   db.rs juga menyediakan query deleted_files (M10)
 crates/forcli/    binary `forlite` (CLI)
 crates/forserver/ binary `forlite-server` (axum API + SPA tertanam via build.rs)
-crates/formcp/    (rencana M12) binary MCP server lokal untuk AI agent
+crates/formcp/    binary `forlite-mcp` (MCP stdio bridge; M12 selesai)
 web/              React + Vite + TypeScript SPA
 scripts/          generator fixture
 ```
@@ -1066,7 +1066,7 @@ Rincian desain di 6.10. Scope inti:
       PDF/ZIP di ekstrak; preview di UI; export ke temp folder; cleanup; verifikasi
       tidak menyentuh evidence asli. Tanpa PhotoRec.
 
-### M12 — MCP server / AI agent bridge (desain disetujui, implementasi next session)
+### M12 — MCP server / AI agent bridge (selesai)
 
 Tujuan: Forlite dipakai AI agent lewat Model Context Protocol. Agent hanya
 terhubung ke **case yang sedang terbuka**, bukan semua case. Evidence tetap

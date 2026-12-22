@@ -3,7 +3,16 @@
 Replace legacy Autopsy: open an evidence image and inspect its contents
 immediately, with no JVM, no Solr, and no "Add Host" step.
 
-Status: **M11 complete** — `Artifacts > Deleted` list (reads `node.deleted=1`,
+Status: **M12 complete** — local MCP bridge for AI agents: new `crates/formcp`
+(`forlite-mcp`, stdio transport) exposes 13 read-mostly tools (11 read-only +
+`add_tag`/`add_note`), 3 resources, and 3 prompts for the currently open case;
+`forserver` serves header-only token endpoints under `/api/mcp/*` and writes
+`~/.forlite/active.json` atomically (0700/0600, multi-instance last-wins,
+ownership-checked cleanup); tool calls are audited to `mcp_audit.jsonl`; the
+UI has an **MCP** button / Help › About dialog with harness detection,
+Install & connect / Disconnect for Claude Code, Claude Desktop, Cursor, Codex,
+OpenCode, hermes-agent, and pi, plus manual snippets and `forlite-mcp
+print-config`. Plus **M11 complete** — `Artifacts > Deleted` list (reads `node.deleted=1`,
 text/source filter, preview, context menu), `Timeline > List | Cluster` SVG
 Event Cluster swimlane chart (one lane per top-level folder over time, hover
 tooltip, cell drill to filtered List), shortcut registry (`web/src/shortcuts.ts`) with
@@ -24,7 +33,7 @@ cross-source CTF triage, Markdown/HTML/JSON reports), M2 (native
 ext2/3/4/squashfs/cpio readers, LVM2, FTS5, timeline, tags), and M1/M0 (CLI,
 native VDI/VMDK readers, local axum web server + React).
 
-## M0–M11 numbers (measured on this machine, debug/release build)
+## M0–M12 numbers (measured on this machine, debug/release build)
 
 | Operation | Result |
 |---|---|
@@ -141,6 +150,24 @@ factor.
   search, `?` Help > Shortcuts, Esc close top overlay/menu/dialog, Ctrl+O add
   source (shows sidebar + Browse), Ctrl+B toggle sidebar, Ctrl+C scoped copy,
   Ctrl+A scoped select all.
+- **MCP bridge (M12)** — `forlite-mcp` (crates/formcp) speaks MCP over stdio
+  and talks to the local `forserver` through `127.0.0.1` with the session
+  token in the `x-forlite-token` header only (never in query strings or audit
+  logs). Tools: `case_state`, `get_overview`, `list_tree`, `search`,
+  `read_file`, `timeline`, `run_triage`, `triage_findings`, `grep_raw`,
+  `list_artifacts`, `list_annotations`, `add_tag`, `add_note`; resources:
+  `forlite://case/summary`, `forlite://case/triage/latest`,
+  `forlite://case/notes`; prompts: `triage_case`, `timeline_summary`,
+  `artifact_review`. List results use the compact envelope `{items, returned,
+  truncated, next_cursor?}` (base64url offset cursor) with clamped limits;
+  evidence stays read-only. `forserver` writes `~/.forlite/active.json`
+  (override `--state-file` / `FORLITE_STATE_FILE`) on case open and removes it
+  on close only when pid+port+token still match; `forlite-mcp` re-reads the
+  file on every call, so switching or closing the case fails cleanly with
+  `NO_ACTIVE_CASE`/`STALE_STATE` instead of falling back. The UI **MCP**
+  dialog shows status, detects harnesses, and merges/removes only the
+  `forlite` entry with backup + atomic writes (idempotent), plus copy-ready
+  JSON/TOML/YAML snippets (also `forlite-mcp print-config`).
 - **Name search**: substring match on paths, across sources in one case
 - **Raw grep**: Aho-Corasick + parallel pread, no external process, safe
   across chunk boundaries
@@ -480,6 +507,20 @@ Help, Timeline Cluster, Deleted/Carved preview) is verified via `tsc`/Vite
 build and endpoint smoke tests; no headless-browser test is checked into the
 repo (M10/M11 were additionally checked with headless Chrome/CDP in /tmp).
 
+The M12 tests cover both sides: `crates/forserver/src/mcp_api.rs` unit tests
+drive the real axum router against a synthetic exFAT case (header-only 401 auth,
+`NO_ACTIVE_CASE`, paging/`next_cursor`/invalid cursors, limit clamps,
+`read_file` 16 KB/64 KB/512 B/4 KB/strings 200/email errors, `NO_TRIAGE`,
+`run_triage` top clamp, `grep_raw` pattern/time/context clamps, annotations,
+artifact envelopes, `active.json` 0700/0600 + multi-instance ownership, and
+unchanged evidence bytes). `crates/formcp/tests/stdio.rs` runs the real
+`forlite-mcp` binary over stdio against mock loopback servers (initialize,
+13 tools + annotations, resources, prompts, state switch to another server,
+missing/dead-pid/invalid state and closed case, one-text JSON results without
+`structuredContent`, audit JSONL without the token, unknown/extra argument
+rejection, `print-config`, and harness merge/backup/idempotent/disconnect in a
+temp HOME).
+
 ## Layout
 
 ```
@@ -490,7 +531,9 @@ crates/forcore/   image, vdi, vmdk, qcow2, cache, partition (MBR/GPT), fsprobe,
                   archive, document, overview, forensics, email, web, db
                   (SQLite schema v6), index, ops, scan (Aho-Corasick)
 crates/forcli/    binary `forlite` (CLI)
-crates/forserver/ binary `forlite-server` (axum API + embedded SPA)
+crates/forserver/ binary `forlite-server` (axum API + embedded SPA; M12 `mcp_api.rs`)
+crates/formcp/    binary `forlite-mcp` (MCP stdio bridge: tools/resources/prompts,
+                  active-state client, audit JSONL, harness install/detect)
 web/              React + Vite + TypeScript SPA (light theme; shortcuts.ts,
                   Help.tsx)
 scripts/          fixture generator
@@ -499,7 +542,7 @@ scripts/          fixture generator
 Roadmap: M8 (Overview dashboard + preview inspector polish), M9
 (lightweight forensic modules: mismatch/encryption/rules, analyst notes,
 email/web artifacts), M10 (Deleted artifacts, Timeline Cluster, shortcuts,
-Help tab), and M11 (native forensic carving UI) are complete. Next is M12 —
-local MCP server for AI agents; then M13 — Tauri desktop app and M14 —
-desktop features & shortcuts; backlog (format/forensik & ide tambahan)
+Help tab), M11 (native forensic carving UI), and M12 (local MCP server for AI
+agents + harness setup UI) are complete. Next is M13 — Tauri desktop app and
+M14 — desktop features & shortcuts; backlog (format/forensik & ide tambahan)
 terpisah di luar milestone; see `PLAN.md`.

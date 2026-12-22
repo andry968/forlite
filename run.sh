@@ -424,6 +424,19 @@ else
 fi
 [ -x "$SERVER_BIN" ] || die "Binary $SERVER_BIN not found after build."
 
+# ---------- pasang forlite-mcp ke PATH ----------
+# Harness MCP clients spawn `forlite-mcp` by name; make sure it is reachable.
+MCP_BIN="$ROOT/target/release/forlite-mcp"
+if [ -x "$MCP_BIN" ]; then
+  LOCAL_BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
+  if mkdir -p "$LOCAL_BIN" 2>/dev/null; then
+    ln -sf "$MCP_BIN" "$LOCAL_BIN/forlite-mcp" 2>/dev/null || true
+  fi
+  if [ -w /usr/local/bin ] 2>/dev/null; then
+    ln -sf "$MCP_BIN" /usr/local/bin/forlite-mcp 2>/dev/null || true
+  fi
+fi
+
 # ---------- siapkan runtime ----------
 mkdir -p "$LOG_DIR" || die "Cannot create log directory: $LOG_DIR"
 mkdir -p "$CASES_DIR" || die "Cannot create cases directory: $CASES_DIR"

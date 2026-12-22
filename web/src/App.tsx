@@ -20,6 +20,7 @@ import {
 import { BrowseDialog } from "./BrowseDialog";
 import { HelpView, type HelpKind } from "./Help";
 import { Landing } from "./Landing";
+import { McpView } from "./McpDialog";
 import { Preview } from "./Preview";
 import {
   AnnotationsView,
@@ -58,7 +59,17 @@ const TREE_MIN = 460;
 const PREVIEW_MIN = 300;
 const DIVIDER_W = 6;
 
-type Panel = "main" | "overview" | "timeline" | "artifacts" | "annotations" | "triage" | "report" | "help" | "grep";
+type Panel =
+  | "main"
+  | "overview"
+  | "timeline"
+  | "artifacts"
+  | "annotations"
+  | "triage"
+  | "report"
+  | "mcp"
+  | "help"
+  | "grep";
 type SearchMode = "file" | "content" | "all";
 const PANEL_ORDER: Panel[] = [
   "main",
@@ -68,6 +79,7 @@ const PANEL_ORDER: Panel[] = [
   "annotations",
   "triage",
   "report",
+  "mcp",
   "help",
 ];
 
@@ -358,9 +370,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       }
       if (inField) return;
 
-      // Ctrl/Cmd+1..8: top-level tabs (Main, Overview, Timeline, Artifacts,
-      // Annotations, Triage, Report, Help).
-      if (mod && !e.altKey && /^[1-8]$/.test(key)) {
+      // Ctrl/Cmd+1..9: top-level tabs (Main, Overview, Timeline, Artifacts,
+      // Annotations, Triage, Report, MCP, Help).
+      if (mod && !e.altKey && /^[1-9]$/.test(key)) {
         e.preventDefault();
         const target = PANEL_ORDER[Number(key) - 1];
         if (target) {
@@ -1105,6 +1117,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     { key: "annotations", label: "Annotations", title: "Analyst tags and notes added to evidence" },
     { key: "triage", label: "Triage", title: "CTF triage: flags, suspicious names, deleted files" },
     { key: "report", label: "Report", title: "Interactive case report" },
+    { key: "mcp", label: "MCP", title: "Connect AI agents over MCP (setup, harness install, manual config)" },
     { key: "help", label: "Help", title: "About Forlite, keyboard shortcuts, and tools" },
   ];
 
@@ -1497,12 +1510,19 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 openMenu={openMenu}
               />
+            ) : centerMode === "mcp" ? (
+              <McpView openMenu={openMenu} />
             ) : centerMode === "help" ? (
               <HelpView
                 tab={helpKind}
                 onTabChange={setHelpKind}
                 version={st?.version ?? ""}
                 openMenu={openMenu}
+                onOpenMcp={() => {
+                  setQuery("");
+                  setRawHit(null);
+                  setPanel("mcp");
+                }}
               />
             ) : centerMode === "search" ? (
               <SearchView

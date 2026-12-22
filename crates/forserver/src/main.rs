@@ -44,6 +44,7 @@ use tokio_stream::StreamExt;
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
+mod mcp_api;
 
 #[derive(Parser, Clone)]
 #[command(name = "forlite-server", version)]
@@ -63,6 +64,9 @@ struct Args {
     /// Do not open the browser automatically.
     #[arg(long)]
     no_open: bool,
+    /// Runtime state file read by `forlite-mcp` (default ~/.forlite/active.json).
+    #[arg(long, env = "FORLITE_STATE_FILE")]
+    state_file: Option<PathBuf>,
 }
 
 struct ActiveCase {
@@ -78,6 +82,9 @@ struct ActiveCase {
     overview_cache: Option<(Option<i64>, Value)>,
     /// Last triage report run in this case (shown by Overview / Report).
     last_triage: Option<triage::TriageReport>,
+    /// Last carve scan result in this case (M12 `list_artifacts(type=carved)`),
+    /// memory only; cleared when case data changes.
+    last_carved: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -86,6 +93,8 @@ struct App {
     active: Arc<Mutex<Option<ActiveCase>>>,
     token: Arc<String>,
     events: broadcast::Sender<String>,
+    port: u16,
+    state_file: PathBuf,
 }
 
 struct ApiErr(anyhow::Error);
@@ -128,46 +137,15 @@ where
     .map_err(ApiErr)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
-    let token = args.token.clone().unwrap_or_else(random_token);
-    let (events, _) = broadcast::channel::<String>(64);
-    let cases_dir = args
-        .cases_dir
-        .clone()
-        .unwrap_or_else(cases::default_cases_dir);
-    let _ = std::fs::create_dir_all(&cases_dir);
+fn default_state_file() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".forlite").join("active.json");
+    }
+    std::env::temp_dir().join("forlite").join("active.json")
+}
 
-    let active = if let Some(path) = &args.case {
-        let db = Db::open(path)?;
-        let title = cases::title_for_path(path);
-        let id = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| cases::valid_id(s))
-            .map(|s| s.to_string());
-        Some(ActiveCase {
-            id,
-            title,
-            path: path.clone(),
-            db,
-            keys: HashMap::new(),
-            overview_cache: None,
-            last_triage: None,
-        })
-    } else {
-        None
-    };
-
-    let state = App {
-        cases_dir: cases_dir.clone(),
-        active: Arc::new(Mutex::new(active)),
-        token: Arc::new(token),
-        events,
-    };
-
-    let app = Router::new()
+fn build_router(state: App) -> Router {
+    Router::new()
         .route("/api/cases", get(api_cases).post(api_create_case))
         .route("/api/cases/{id}/open", post(api_open_case))
         .route("/api/cases/{id}/close", post(api_close_case))
@@ -214,25 +192,103 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/artifacts/carved/raw", get(api_carved_raw))
         .route("/api/artifacts/carved/export", post(api_carved_export))
         .route("/api/events", get(api_events))
+        // M12: MCP API (read-only + existing tags/notes) and UI setup helpers.
+        .route("/api/mcp/state", get(mcp_api::api_mcp_state))
+        .route("/api/mcp/overview", get(mcp_api::api_mcp_overview))
+        .route("/api/mcp/tree", get(mcp_api::api_mcp_tree))
+        .route("/api/mcp/search", get(mcp_api::api_mcp_search))
+        .route("/api/mcp/file", get(mcp_api::api_mcp_file))
+        .route("/api/mcp/timeline", get(mcp_api::api_mcp_timeline))
+        .route("/api/mcp/triage", post(mcp_api::api_mcp_triage))
+        .route("/api/mcp/triage/findings", get(mcp_api::api_mcp_triage_findings))
+        .route("/api/mcp/triage/latest", get(mcp_api::api_mcp_triage_latest))
+        .route("/api/mcp/grep", post(mcp_api::api_mcp_grep))
+        .route("/api/mcp/artifacts", get(mcp_api::api_mcp_artifacts))
+        .route("/api/mcp/annotations", get(mcp_api::api_mcp_annotations))
+        .route("/api/mcp/status", get(mcp_api::api_mcp_ui_status))
+        .route("/api/mcp/install", post(mcp_api::api_mcp_ui_install))
+        .route("/api/mcp/disconnect", post(mcp_api::api_mcp_ui_disconnect))
         .layer(middleware::from_fn_with_state(state.clone(), auth_mw))
         .fallback(serve_asset)
-        .with_state(state.clone());
+        .with_state(state)
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let token = args.token.clone().unwrap_or_else(random_token);
+    let (events, _) = broadcast::channel::<String>(64);
+    let cases_dir = args
+        .cases_dir
+        .clone()
+        .unwrap_or_else(cases::default_cases_dir);
+    let _ = std::fs::create_dir_all(&cases_dir);
+    let state_file = args.state_file.clone().unwrap_or_else(default_state_file);
+
+    let active = if let Some(path) = &args.case {
+        let db = Db::open(path)?;
+        let title = cases::title_for_path(path);
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| cases::valid_id(s))
+            .map(|s| s.to_string());
+        Some(ActiveCase {
+            id,
+            title,
+            path: path.clone(),
+            db,
+            keys: HashMap::new(),
+            overview_cache: None,
+            last_triage: None,
+            last_carved: None,
+        })
+    } else {
+        None
+    };
 
     let addr = SocketAddr::from(([127, 0, 0, 1], args.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
+
+    if let Some(case) = &active {
+        let cid = mcp_api::case_id_string(case.id.as_deref(), &case.path);
+        if let Err(e) = mcp_api::write_active_state(&state_file, port, &token, &cid, &case.path) {
+            eprintln!("warning: cannot write MCP state file: {e}");
+        }
+    }
+
+    let state = App {
+        cases_dir: cases_dir.clone(),
+        active: Arc::new(Mutex::new(active)),
+        token: Arc::new(token.clone()),
+        events,
+        port,
+        state_file: state_file.clone(),
+    };
+    let app = build_router(state.clone());
+
     let url = format!("http://{addr}/?token={}", state.token);
     println!("forlite server");
     if let Some(p) = &args.case {
         println!("  case : {}", p.display());
     }
     println!("  cases: {}", cases_dir.display());
+    println!("  mcp   : {}", state_file.display());
     println!("  open : {url}");
 
     if !args.no_open {
         let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
     }
 
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    mcp_api::remove_active_state_if_owner(&state_file, std::process::id(), port, &token);
     Ok(())
 }
 
@@ -245,14 +301,21 @@ async fn auth_mw(State(st): State<App>, req: Request, next: Next) -> Response {
             .and_then(|v| v.to_str().ok())
             .map(|v| v == st.token.as_str())
             .unwrap_or(false);
-        let want = format!("token={}", *st.token);
-        let query_ok = req
-            .uri()
-            .query()
-            .map(|q| q.split('&').any(|p| p == want))
-            .unwrap_or(false);
-        if !hdr_ok && !query_ok {
-            return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
+        if path.starts_with("/api/mcp/") {
+            // MCP auth is header-only; never accept the token via query string.
+            if !hdr_ok {
+                return mcp_api::unauthorized_response();
+            }
+        } else {
+            let want = format!("token={}", *st.token);
+            let query_ok = req
+                .uri()
+                .query()
+                .map(|q| q.split('&').any(|p| p == want))
+                .unwrap_or(false);
+            if !hdr_ok && !query_ok {
+                return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
+            }
         }
     }
     next.run(req).await
@@ -316,6 +379,9 @@ async fn api_create_case(
     let dir = st.cases_dir.clone();
     let active = st.active.clone();
     let events = st.events.clone();
+    let port = st.port;
+    let state_file = st.state_file.clone();
+    let token = (*st.token).clone();
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let info = cases::create_case(&dir, &req.title)?;
         let db = Db::open(&info.path)?;
@@ -327,6 +393,7 @@ async fn api_create_case(
             keys: HashMap::new(),
             overview_cache: None,
             last_triage: None,
+            last_carved: None,
         };
         let mut source_summary: Option<Value> = None;
         let path = req.path.trim().to_string();
@@ -375,6 +442,9 @@ async fn api_create_case(
             }
         }
         *active.lock().unwrap() = Some(case);
+        if let Err(e) = mcp_api::write_active_state(&state_file, port, &token, &info.id, &info.path) {
+            eprintln!("warning: cannot write MCP state file: {e}");
+        }
         let info_now = cases::list_cases(&dir)
             .ok()
             .and_then(|l| l.into_iter().find(|c| c.id == info.id))
@@ -395,6 +465,9 @@ async fn api_open_case(
 ) -> Result<Json<Value>, ApiErr> {
     let dir = st.cases_dir.clone();
     let active = st.active.clone();
+    let port = st.port;
+    let state_file = st.state_file.clone();
+    let token = (*st.token).clone();
     let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let path = cases::case_path(&dir, &id)?;
         if !path.is_file() {
@@ -411,7 +484,11 @@ async fn api_open_case(
             keys: HashMap::new(),
             overview_cache: None,
             last_triage: None,
+            last_carved: None,
         });
+        if let Err(e) = mcp_api::write_active_state(&state_file, port, &token, &id, &path) {
+            eprintln!("warning: cannot write MCP state file: {e}");
+        }
         let info = cases::list_cases(&dir)?
             .into_iter()
             .find(|c| c.id == id)
@@ -432,6 +509,12 @@ async fn api_open_case(
 
 async fn api_close_case(State(st): State<App>) -> Result<Json<Value>, ApiErr> {
     *st.active.lock().unwrap() = None;
+    mcp_api::remove_active_state_if_owner(
+        &st.state_file,
+        std::process::id(),
+        st.port,
+        st.token.as_str(),
+    );
     Ok(Json(json!({ "closed": true })))
 }
 
@@ -569,6 +652,7 @@ async fn api_add_source(
         }
         case.overview_cache = None;
         case.last_triage = None;
+        case.last_carved = None;
         let _ = case.db.artifact_clear();
         Ok(json!({
             "source_id": s.source_id,
@@ -609,6 +693,7 @@ async fn api_delete_source(
         }
         case.overview_cache = None;
         case.last_triage = None;
+        case.last_carved = None;
         Ok(json!({
             "source_id": removed.source_id,
             "entries": removed.entries,
@@ -1710,6 +1795,9 @@ async fn api_add_tag(
         return Err(ApiErr(anyhow::anyhow!("label is empty")));
     }
     let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+        if case.db.node_by_id(req.node_id)?.is_none() {
+            anyhow::bail!("node not found");
+        }
         let id = case.db.add_tag(req.node_id, &req.label)?;
         case.overview_cache = None;
         Ok(json!({ "id": id, "node_id": req.node_id, "label": req.label.trim() }))
@@ -1812,6 +1900,7 @@ async fn api_unlock(
         case.keys.insert(u.volume_id, u.ctx.clone());
         case.overview_cache = None;
         case.last_triage = None;
+        case.last_carved = None;
         let _ = case.db.artifact_clear();
         Ok(json!({
             "volume_id": u.volume_id,
@@ -2381,7 +2470,7 @@ async fn api_carved_scan(
                 }
             }
         }
-        Ok(json!({
+        let out = json!({
             "volumes_scanned": volumes_scanned,
             "volumes_skipped": volumes_skipped,
             "scanned_bytes": scanned_bytes,
@@ -2390,7 +2479,9 @@ async fn api_carved_scan(
             "elapsed_ms": started.elapsed().as_millis() as u64,
             "files": files,
             "notes": notes,
-        }))
+        });
+        case.last_carved = Some(out.clone());
+        Ok(out)
     })
     .await?;
     Ok(Json(v))

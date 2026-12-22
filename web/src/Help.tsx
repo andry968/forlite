@@ -163,6 +163,18 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
     ],
   },
   {
+    tab: "MCP",
+    groups: [
+      {
+        items: [
+          "Connect AI agents over MCP: server status, case, port, state file, command, and env.",
+          "Harnesses: Install & connect or Disconnect supported MCP clients (configs are backed up).",
+          "Manual config: copy JSON snippets for clients that are not listed.",
+        ],
+      },
+    ],
+  },
+  {
     tab: "Help",
     groups: [
       {
@@ -170,6 +182,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "About: purpose and version of this Forlite build.",
           "Shortcuts: keyboard shortcuts generated from the shortcut registry.",
           "Tools: this catalog of features by tab and sub-tab.",
+          "About › Open MCP setup: jumps to the MCP tab.",
         ],
       },
     ],
@@ -181,11 +194,13 @@ export function HelpView({
   onTabChange,
   version,
   openMenu,
+  onOpenMcp,
 }: {
   tab: HelpKind;
   onTabChange: (t: HelpKind) => void;
   version: string;
   openMenu: OpenMenu;
+  onOpenMcp: () => void;
 }) {
   const tabs: [HelpKind, string][] = [
     ["about", "About"],
@@ -232,8 +247,20 @@ export function HelpView({
               <li>SQLite + FTS5 indexing, cross-source search, timeline List and Cluster, overview dashboard.</li>
               <li>Artifacts: Email (EML/MBOX), Web (Chrome/Firefox history, downloads, bookmarks, search), Deleted files, and native Carved files (JPEG/PNG/PDF/ZIP).</li>
               <li>Forensics: extension mismatch, encryption detection, interesting-file rules, analyst notes and tags, triage, and reports (Markdown/HTML/JSON).</li>
-              <li>Case-first flow: Open case / New case landing page, then the workspace tabs Main, Overview, Timeline, Artifacts, Annotations, Triage, Report, and Help.</li>
+              <li>Case-first flow: Open case / New case landing page, then the workspace tabs Main, Overview, Timeline, Artifacts, Annotations, Triage, Report, MCP, and Help.</li>
             </ul>
+          </section>
+
+          <section className="help-card">
+            <h3>AI agent access (MCP)</h3>
+            <p>
+              Connect MCP clients such as Claude Code, Claude Desktop, Cursor, Codex, OpenCode, hermes-agent,
+              or pi to the open case through <code>forlite-mcp</code>. Tool calls stay read-only on evidence;
+              only tags and notes can be added, and every call is written to the case audit log.
+            </p>
+            <button className="btn btn-primary" onClick={onOpenMcp}>
+              Open MCP tab
+            </button>
           </section>
 
           <section className="help-card">

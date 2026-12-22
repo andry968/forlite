@@ -17,8 +17,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   {
     id: "nav.tabs",
     group: "Navigation",
-    keys: "Ctrl+1 … 8",
-    label: "Go to Main, Overview, Timeline, Artifacts, Annotations, Triage, Report, or Help",
+    keys: "Ctrl+1 … 9",
+    label: "Go to Main, Overview, Timeline, Artifacts, Annotations, Triage, Report, MCP, or Help",
     note: "Not active while typing in an input.",
   },
   {

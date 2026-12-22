@@ -11,8 +11,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aho_corasick::AhoCorasick;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
+
+use crate::view::View;
 
 #[derive(Debug, Clone)]
 pub struct ScanOpts {
@@ -139,6 +141,107 @@ pub fn scan(path: &Path, patterns: &[Vec<u8>], opts: &ScanOpts) -> Result<ScanRe
         bytes: size,
         hits,
         truncated,
+        elapsed_ms: t0.elapsed().as_millis(),
+    })
+}
+
+/// Hasil scan byte mentah pada logical `View` (volume). `timed_out` true bila
+/// batas waktu `deadline` tercapai sebelum seluruh volume selesai dipindai.
+#[derive(Debug)]
+pub struct ViewScanReport {
+    pub bytes: u64,
+    pub hits: Vec<Hit>,
+    pub truncated: bool,
+    pub timed_out: bool,
+    pub elapsed_ms: u128,
+}
+
+/// Scan logical `View` per chunk dengan overlap (M12 `grep_raw`). Read-only,
+/// sequential; berhenti saat `max_hits` atau `deadline` tercapai.
+pub fn scan_view(
+    view: &View<'_>,
+    patterns: &[Vec<u8>],
+    opts: &ScanOpts,
+    deadline: Option<std::time::Instant>,
+) -> Result<ViewScanReport> {
+    let t0 = Instant::now();
+    if patterns.is_empty() {
+        bail!("no search patterns");
+    }
+    let ac = AhoCorasick::builder().build(patterns)?;
+    let overlap = patterns.iter().map(|p| p.len()).max().unwrap_or(1).saturating_sub(1);
+    let chunk = opts.chunk.max(64 * 1024);
+    let size = view.size;
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut truncated = false;
+    let mut timed_out = false;
+    let mut scanned = 0u64;
+    let mut pos = 0u64;
+    while pos < size {
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                timed_out = true;
+                break;
+            }
+        }
+        if hits.len() >= opts.max_hits {
+            truncated = true;
+            break;
+        }
+        let len = (size - pos).min(chunk as u64) as usize;
+        let want = len + overlap;
+        let mut buf = vec![0u8; want];
+        let mut got = 0usize;
+        while got < want {
+            match view.read_at(pos + got as u64, &mut buf[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) => {
+                    if scanned == 0 {
+                        return Err(e).context("volume read failed");
+                    }
+                    break;
+                }
+            }
+        }
+        if got == 0 {
+            break;
+        }
+        buf.truncate(got);
+        for m in ac.find_iter(&buf) {
+            // Match yang seluruhnya di area overlap milik chunk berikutnya.
+            if m.start() >= len {
+                break;
+            }
+            if hits.len() >= opts.max_hits {
+                truncated = true;
+                break;
+            }
+            hits.push(Hit {
+                offset: pos + m.start() as u64,
+                pattern: m.pattern().as_usize(),
+                context: context_of(&buf, m.start(), m.end(), opts.context),
+            });
+        }
+        scanned += len as u64;
+        pos += len as u64;
+        if truncated || hits.len() >= opts.max_hits {
+            if hits.len() >= opts.max_hits {
+                truncated = true;
+            }
+            break;
+        }
+    }
+    if let Some(dl) = deadline {
+        if pos < size && Instant::now() >= dl {
+            timed_out = true;
+        }
+    }
+    Ok(ViewScanReport {
+        bytes: scanned,
+        hits,
+        truncated,
+        timed_out,
         elapsed_ms: t0.elapsed().as_millis(),
     })
 }
