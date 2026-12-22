@@ -1088,12 +1088,113 @@ hanya loopback.
   tool membalas error yang jelas. Kalau case ditutup saat MCP berjalan,
   panggilan berikutnya gagal sampai case dibuka lagi.
 - Modul: `main.rs`, `transport.rs`, `tools.rs`, `resources.rs`, `prompts.rs`,
-  `audit.rs`, `install.rs`.
+  `audit.rs`, `install.rs`; sisi server: modul baru
+  `crates/forserver/src/mcp_api.rs` (route `/api/mcp/*`).
 - Tool tulis **auto-allow** hanya untuk `add_tag` dan `add_note` (selalu
   terdaftar, tanpa flag opt-in) karena hanya menambah data analis, bukan
   evidence. `delete_note` tidak diekspos di v1 (penghapusan oleh agent terlalu
   destruktif untuk auto-allow); evidence tetap tidak pernah ditulis. Tetap tidak
   ada tool unlock LUKS, export, delete source, carve, atau write ke evidence.
+
+**Kontrak runtime `active.json`**
+- Lokasi default `~/.forlite/active.json`; directory `~/.forlite` dibuat dengan
+  mode `0700`, file ditulis dengan mode `0600`.
+- Skema (JSON, `schema_version: 1`):
+  `{ "schema_version": 1, "port": <u16>, "token": "<sesi>", "pid": <u32>,
+  "case_id": "<id>", "case_path": "<path absolut>", "opened_at": <unix>,
+  "updated_at": <unix> }`.
+- Ditulis oleh `forserver` setiap case dibuka/dibuat atau saat start dengan
+  `--case`. Pakai **atomic write**: tulis file temp di directory yang sama,
+  `sync_all`, rename menimpa, lalu chmod `0600`; jangan pernah menulis token ke
+  log. Saat case ditutup/server shutdown, hapus file **hanya jika** `pid` +
+  `port` + `token` di file masih milik proses itu.
+- Multi-instance: hanya ada satu slot aktif; instance yang terakhir membuka case
+  menang. Instance lama yang ditutup tidak boleh menghapus state milik instance
+  baru. Jika file menunjuk instance yang sudah mati, `formcp` melaporkan
+  `STALE_STATE` dan tidak menghapus file serta tidak mencari case lain.
+- `forlite-mcp` membaca file ulang pada setiap tool/resource call (tidak
+  meng-cache selamanya), memvalidasi `schema_version`, field wajib, path file,
+  dan pid hidup bila bisa dicek. File hilang/invalid → `NO_ACTIVE_CASE` /
+  `STALE_STATE`; HTTP 401 → `UNAUTHENTICATED`; case ditutup di tengah sesi
+  membuat panggilan berikutnya gagal, bukan jatuh ke case lain.
+
+**Kontrak HTTP `forserver` ↔ `forlite-mcp`**
+- Auth selalu header `x-forlite-token: <token sesi>`; token tidak pernah lewat
+  query string atau dicatat di audit log.
+- Endpoint baru read-only di bawah `/api/mcp/*` (memakai `forcore` langsung;
+  endpoint UI lama tidak diubah). Route dan tool:
+
+| Method + endpoint | Tool / resource | Parameter | Hasil |
+|---|---|---|---|
+| `GET /api/mcp/state` | `case_state`, resource `summary` | — | state case ringkas + source/volume |
+| `GET /api/mcp/overview` | `get_overview` | `source_id?` | overview ringkas |
+| `GET /api/mcp/tree` | `list_tree` | `volume_id`, `path="/"`, `limit=25`, `cursor?` | list entry |
+| `GET /api/mcp/search` | `search` | `q`, `mode="all"`, `source_id?`, `volume_id?`, `limit=25`, `cursor?` | list node + snippet |
+| `GET /api/mcp/file` | `read_file` | `volume_id`, `path`, `mode="text"`, `offset=0`, `length?`, `limit?` | konten terbatas |
+| `GET /api/mcp/timeline` | `timeline` | `from?`, `to?`, `source_id?`, `deleted=false`, `limit=25`, `cursor?` | list event |
+| `POST /api/mcp/triage` | `run_triage` | body `{quick=true, source_id?}` | ringkasan triage |
+| `GET /api/mcp/triage/findings` | `triage_findings` | `type`, `q?`, `source_id?`, `limit=25`, `cursor?` | list finding |
+| `POST /api/mcp/grep` | `grep_raw` | body `{pattern?|patterns?, source_id?, volume_id?, limit=20, context_bytes=0}` | list hit |
+| `GET /api/mcp/artifacts` | `list_artifacts` | `type`, `subtype?`, `q?`, `source_id?`, `limit=25`, `cursor?` | list artifact |
+| `GET /api/mcp/annotations` | `list_annotations` | `kind`, `q?`, `node_id?`, `limit=25`, `cursor?` | list tag/note |
+| `POST /api/tags` (existing) | `add_tag` | body `{node_id, label}` | `{id, node_id, label}` |
+| `POST /api/notes` (existing) | `add_note` | body `{node_id, body}` | `{id, node_id}` |
+
+- **Envelope list** (semua endpoint ber-`items`):
+  `{ "items": [...], "returned": <n>, "truncated": <bool>,
+  "next_cursor": "<opaque>" }`; `next_cursor` hanya ada saat `truncated=true`.
+  `returned == items.len()`. `total` opsional hanya bila sudah tersedia tanpa
+  scan tambahan (jangan menambah query berat hanya untuk `total`).
+- **Cursor**: opaque base64url dari JSON `{"v":1,"o":<offset>}`; offset 0-based.
+  Cursor invalid/versi salah → `INVALID_ARGUMENT`. Urutan stabil: tree `name
+  COLLATE NOCASE, id`; timeline `mtime DESC, node_id DESC`; annotations
+  `id DESC`; findings mengikuti urutan laporan triage terakhir. Perubahan case di
+  antara halaman boleh menggeser offset (didokumentasikan, tidak perlu snapshot).
+- **Limit & clamp**: list default 25, max 100; `grep_raw` default 20, max 100;
+  `run_triage` hanya top 5 per kategori (boleh `top<=10`, max 10), tidak pernah
+  daftar lengkap. Nilai di atas max di-clamp dan ditandai `truncated`.
+- **`read_file`**: mode `text` default `length=16384` (max 65536); mode `hex`
+  default `length=512` (max 4096), output baris offset+hex+ASCII (bukan base64);
+  mode `strings` default `limit=50` (max 200); mode `email` default `limit=20`
+  pesan (max 50), body per pesan dipotong 2048 byte. Respons
+  `{ "volume_id", "path", "size", "mode", "offset", "data"|"items", "truncated",
+  "next_offset"? }`; `next_offset` ada bila masih ada byte/halaman.
+- **`case_state`** minimal: versi server, `schema_version`, `case_id`,
+  `case_title`, `case_path`, jumlah node/file/dir/deleted, daftar source
+  ringkas + volume (`id`, `idx`, `label`, `fs_type`, `locked`, `files`, `dirs`,
+  `deleted`), dan `triage_at` terakhir bila ada. **`get_overview`** hanya
+  proyeksi ringkas: totals KPI, histogram max 72 bucket, top 8 ekstensi, top 5
+  file terbesar/terbaru, ringkasan triage, volume terkunci; tanpa daftar
+  notes/tags penuh.
+- **Triage**: `POST /api/mcp/triage` menjalankan `triage::run` (rules aktif +
+  key LUKS yang sudah di-unlock di memori), menyimpan hasil ke
+  `case.last_triage`, lalu membalas `{counts:{flags,flag_candidates,suspicious,
+  mismatch,encrypted,interesting,deleted}, top:{...maks 5 per kategori},
+  notes:[maks 20], elapsed_ms}` tanpa array `flags`/`deleted` lengkap.
+  `triage_findings` membaca `last_triage` (tidak menjalankan ulang); jika belum
+  ada → `NO_TRIAGE`. `type=flags` menyertakan `confidence` (`high`/`candidate`).
+- **Grep raw**: default tanpa context (`context_bytes=0`, max 64); minimal satu
+  `pattern`/`patterns` (maks 16 pattern, tiap pattern max 128 byte); hit maks
+  100; beri batas waktu 30 detik dan balas `timed_out` bila tercapai. Tool ini
+  hanya scan read-only, tidak menulis cache.
+- **Artifacts**: `type=email|web|deleted|carved`. `email`/`web` memakai cache
+  artifact yang sudah ada atau scan on-demand tanpa menulis evidence;
+  `deleted` dari DB; `carved` hanya membaca cache hasil carve yang sudah ada
+  (tidak memicu scan carve penuh dari MCP).
+- **Error HTTP → MCP**: `200` JSON sukses; error selalu JSON
+  `{ "code": "...", "message": "<pendek>" }` tanpa stack trace. Kode:
+  `NO_ACTIVE_CASE` (409), `STALE_STATE` (409), `UNAUTHENTICATED` (401),
+  `INVALID_ARGUMENT` (400), `NOT_FOUND` (404), `NO_TRIAGE` (409),
+  `TIMEOUT` (504), `BACKEND_ERROR` (500). `formcp` meneruskan `{error:{code,
+  message}}` sebagai tool result dengan `isError:true`.
+- Hasil tool MCP berupa **satu** item `content[type=text]` berisi JSON ringkas;
+  jangan mengisi `structuredContent` dengan payload yang sama (dobel token).
+  Timeout HTTP `formcp`: 10 detik untuk read/list, 120 detik untuk triage/grep.
+- Anotasi MCP: semua tool read-only (`case_state` … `list_annotations`)
+  `readOnlyHint:true, destructiveHint:false, idempotentHint:true,
+  openWorldHint:false`; `add_tag`: `readOnlyHint:false, destructiveHint:false,
+  idempotentHint:true, openWorldHint:false`; `add_note`: `readOnlyHint:false,
+  destructiveHint:false, idempotentHint:false, openWorldHint:false`.
 
 **Prinsip efisiensi token**
 - Tool definitions dirampingkan: 22 tool lama dikonsolidasikan menjadi **13
@@ -1147,13 +1248,28 @@ tersedia lewat CLI/export atau resource on-demand, bukan dump ke konteks agent.
 | `add_note` | Tambah catatan analis | `node_id`, `body` |
 
 **Resources & prompts**
-- Resource on-demand (tidak auto-inject konten besar):
-  `forlite://case/summary` (state + overview + sources ringkas),
-  `forlite://case/triage/latest` (ringkasan triage terakhir),
-  `forlite://case/notes` (catatan analis ringkas).
+- Resource on-demand (tidak auto-inject konten besar, tidak perlu didaftarkan
+  sebagai tool terpisah):
+  - `forlite://case/summary` → `/api/mcp/state` + `/api/mcp/overview` versi
+    sangat ringkas (state + totals + lock + sumber/volume; tanpa top list).
+  - `forlite://case/triage/latest` → ringkasan `case.last_triage` (counts +
+    top 3 per kategori + notes maks 10); `NOT_FOUND`/`NO_TRIAGE` bila belum ada.
+  - `forlite://case/notes` → `list_annotations(kind=note, limit=20)` ringkas.
 - Prompt singkat (maks 3): `triage_case`, `timeline_summary`,
-  `artifact_review`. `find_flag` tidak perlu prompt terpisah karena alur
+  `artifact_review`. Prompt hanya mengarahkan urutan tool dan tidak
+  meng-embed data kasus. `find_flag` tidak perlu prompt terpisah karena alur
   `search`/`read_file` sudah jelas di server instructions.
+
+**Urutan implementasi (satu agent)**
+1. Tambah modul `mcp_api.rs` + route `/api/mcp/*` dan unit test handler dengan
+   `forserver` test app; jangan ubah response endpoint UI yang sudah ada.
+2. Tambah penulisan/penghapusan `active.json` atomic di lifecycle buka/tutup
+   case dan test multi-instance + file milik proses lain.
+3. Implement `crates/formcp`: loader state, klien HTTP bertoken, schema 13
+   tool + annotations, formatter envelope/error, resource, prompt, audit JSONL.
+4. Implement UI/dialog MCP + harness install/disconnect (bagian di bawah) setelah
+   server stdio lulus test lokal.
+5. Jalankan acceptance test end-to-end dengan case sintetis.
 
 **Batas, keamanan, audit**
 - Batas output mengikuti Prinsip efisiensi token di atas: default kecil,
@@ -1179,13 +1295,22 @@ tersedia lewat CLI/export atau resource on-demand, bukan dump ke konteks agent.
 - Config stdio: command `forlite-mcp`, env `FORLITE_STATE_FILE` (default
   `~/.forlite/active.json`).
 
-**Test yang direncanakan**
-- `crates/formcp` unit/integration dengan case sintetis dan MCP stdio client
-  lokal (tanpa tool eksternal): binding ke case terbuka, error saat tidak ada
-  case, batas output/truncated/pagination, `run_triage` summary-only,
-  `triage_findings` drill-down, tool tulis hanya mengubah/menambah tag/note di
-  case DB, audit log, dan merge/backup config harness di temp dir.
-- Tetap offline dan hanya loopback.
+**Test yang direncanakan (definition of done)**
+- `forserver`: test `/api/mcp/*` dengan case sintetis untuk auth header (401),
+  `NO_ACTIVE_CASE`, boundary `limit`/cursor (`truncated`, `next_cursor`,
+  cursor invalid), clamp `read_file` (16 KB teks/512 B hex/limit strings),
+  `run_triage` tidak mengembalikan array panjang > top 5, `triage_findings`
+  paginated + `NO_TRIAGE`, `grep_raw` context max 64 dan hit max, `add_tag` idempoten,
+  `add_note` menambah note.
+- `forlite-mcp`: integration stdio client lokal tanpa tool eksternal — binding
+  ke case terbuka, ganti state file saat server lain membuka case, file stale/pid
+  mati → `STALE_STATE`, case ditutup → error berikutnya, 13 tool terdaftar dengan
+  annotations benar, hasil satu text JSON tanpa `structuredContent` dobel,
+  resource/prompt termuat, audit JSONL tidak memuat token/passphrase, ukuran
+  output mematuhi batas, dan merge/backup config harness di temp dir idempoten.
+- Test negatif: argumen asing/kurang, `volume_id`/`node_id` tidak ada, evidence
+  tetap tidak berubah (hash file evidence sebelum/sesudah test).
+- Tetap offline dan hanya loopback; `cargo test --workspace` dan build web lolos.
 
 ### M13 — Tauri desktop app (setelah MX, sebelum Mx)
 
