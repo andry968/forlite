@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file ca-certificates git \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> target
+
+      - name: Build web frontend
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Build server and MCP binaries
+        run: |
+          cargo build --workspace --release --bin forlite-server --bin forlite-mcp
+          mkdir -p desktop/src-tauri/binaries
+          cp target/release/forlite-server desktop/src-tauri/binaries/forlite-server-x86_64-unknown-linux-gnu
+          cp target/release/forlite-mcp desktop/src-tauri/binaries/forlite-mcp-x86_64-unknown-linux-gnu
+
+      - name: Build Tauri desktop (deb + AppImage + updater signatures)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cd desktop
+          npm ci
+          npx tauri build
+
+      - name: Prepare release assets and latest.json
+        id: assets
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          APPIMAGE=$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n1)
+          DEB=$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n1)
+          test -n "$APPIMAGE"
+          test -n "$DEB"
+          SIG="${APPIMAGE}.sig"
+          test -f "$SIG"
+          APPIMAGE_NAME=$(basename "$APPIMAGE")
+          DEB_NAME=$(basename "$DEB")
+          URL="https://github.com/andry968/forlite/releases/download/${TAG}/${APPIMAGE_NAME}"
+          mkdir -p dist-release
+          cp "$APPIMAGE" "$DEB" dist-release/
+          find desktop/src-tauri/target/release/bundle -maxdepth 3 -name '*.sig' -exec cp {} dist-release/ \;
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "Forlite ${VERSION}" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg signature "$(cat "$SIG")" \
+            --arg url "$URL" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"linux-x86_64": {signature: $signature, url: $url}}}' \
+            > dist-release/latest.json
+          cp dist-release/latest.json latest.json
+          {
+            echo "version=${VERSION}"
+            echo "appimage_name=${APPIMAGE_NAME}"
+            echo "deb_name=${DEB_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist-release/* \
+            --title "Forlite ${GITHUB_REF_NAME}" \
+            --notes "Forlite desktop release ${GITHUB_REF_NAME} (Linux x86_64)." \
+            --verify-tag
+
+      - name: Upload latest.json for Pages
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-latest-json
+          path: latest.json
+          retention-days: 1
+
+  pages:
+    needs: release
+    runs-on: ubuntu-22.04
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pages-latest-json
+          path: /tmp/pages-latest
+
+      - name: Assemble Pages site
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp landing/index.html landing/maskot.png _site/
+          cp /tmp/pages-latest/latest.json _site/latest.json
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

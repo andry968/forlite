@@ -676,6 +676,24 @@ export type McpInstallResult = {
   harnesses: McpHarnessInfo[];
 };
 
+export type VersionInfo = {
+  name: string;
+  version: string;
+  repo: string;
+};
+
+export type UpdateCheck = {
+  ok: boolean;
+  current_version: string;
+  latest_version?: string;
+  update_available: boolean;
+  notes?: string;
+  pub_date?: string;
+  url?: string;
+  release_url?: string;
+  error?: string;
+};
+
 export const token = new URLSearchParams(location.search).get("token") ?? "";
 
 export function carvedRawUrl(volumeId: number, offset: number, size: number, kind: string): string {

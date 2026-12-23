@@ -1,7 +1,19 @@
+import { useEffect, useRef, useState } from "react";
+import { api, type VersionInfo } from "./api";
+import {
+  OFFLINE_UPDATE_MESSAGE,
+  REPO_URL,
+  checkUpdateForUi,
+  installAndRelaunch,
+  isTauri,
+  openExternalUrl,
+  type UpdateNotice,
+} from "./desktop";
+import maskot from "./maskot.png";
 import { type OpenMenu } from "./util";
 import { SHORTCUTS, SHORTCUT_GROUPS, SHORTCUT_PLATFORM_NOTE } from "./shortcuts";
 
-export type HelpKind = "about" | "shortcuts" | "tools";
+export type HelpKind = "about" | "shortcuts" | "tools" | "version";
 
 const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
   {
@@ -182,6 +194,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "About: purpose and version of this Forlite build.",
           "Shortcuts: keyboard shortcuts generated from the shortcut registry.",
           "Tools: this catalog of features by tab and sub-tab.",
+          "Version: current version from /api/version, repository link, and update check.",
           "About › Open MCP setup: jumps to the MCP tab.",
         ],
       },
@@ -206,6 +219,7 @@ export function HelpView({
     ["about", "About"],
     ["shortcuts", "Shortcuts"],
     ["tools", "Tools"],
+    ["version", "Version"],
   ];
   return (
     <div className="help-wrap" data-scope="help">
@@ -228,6 +242,7 @@ export function HelpView({
         <div className="help-body" data-scope="help-about" onContextMenu={(e) => openMenu(e)}>
           <section className="help-card help-about-head">
             <div className="help-brand">
+              <img src={maskot} alt="" className="help-maskot" width={40} height={40} />
               <span className="brand-mark" aria-hidden="true">◈</span> Forlite
               <span className="brand-sep">·</span>
               <span className="brand-ver">v{version || "unknown"}</span>
@@ -270,8 +285,8 @@ export function HelpView({
               <b className="mono">v{version || "unknown"}</b>
             </div>
             <p className="muted small">
-              The version is reported by the local server via <code>/api/state</code> (from the server package
-              version). The brand bar shows the same value. This page does not make network requests.
+              The version is reported by the local server via <code>/api/version</code> (from the server package
+              version). The brand bar shows the same value. See the Version sub-tab for update checks.
             </p>
           </section>
         </div>
@@ -335,6 +350,153 @@ export function HelpView({
             </section>
           ))}
         </div>
+      )}
+
+      {tab === "version" && (
+        <VersionView version={version} openMenu={openMenu} />
+      )}
+    </div>
+  );
+}
+
+function VersionView({ version, openMenu }: { version: string; openMenu: OpenMenu }) {
+  const [info, setInfo] = useState<VersionInfo | null>(null);
+  const [notice, setNotice] = useState<UpdateNotice | null>(null);
+  const [status, setStatus] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const updateRef = useRef<Awaited<ReturnType<typeof import("@tauri-apps/plugin-updater").check>>>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api<VersionInfo>("/api/version")
+      .then((v) => {
+        if (alive) setInfo(v);
+      })
+      .catch(() => {
+        /* fall back to the workspace version */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const currentVersion = info?.version ?? version;
+  const repo = info?.repo ?? REPO_URL;
+  const desktop = isTauri();
+
+  const onCheck = async () => {
+    if (checking || installing) return;
+    setChecking(true);
+    setError(null);
+    setStatus("Checking for updates…");
+    setNotice(null);
+    try {
+      const out = await checkUpdateForUi();
+      if (out.status === "offline") {
+        setStatus("");
+        window.alert(OFFLINE_UPDATE_MESSAGE);
+      } else if (out.status === "up-to-date") {
+        setStatus(`Forlite v${currentVersion} is up to date.`);
+      } else {
+        updateRef.current = out.update ?? null;
+        setNotice(out.notice);
+        setStatus("");
+      }
+    } catch {
+      setStatus("");
+      window.alert(OFFLINE_UPDATE_MESSAGE);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const onInstall = async () => {
+    const n = notice;
+    if (!n || installing) return;
+    setError(null);
+    const upd = updateRef.current;
+    if (n.mode !== "appimage" || !upd) {
+      const target = n.releaseUrl;
+      try {
+        await openExternalUrl(target);
+      } catch (e) {
+        setError(String(e));
+      }
+      setStatus(
+        n.mode === "web"
+          ? "Web mode does not self-update. The release page was opened; download the new build and restart."
+          : "The .deb package does not self-update. The release page was opened; install the new .deb to upgrade."
+      );
+      return;
+    }
+    setInstalling(true);
+    setStatus("Downloading update…");
+    try {
+      await installAndRelaunch(upd, (text) => setStatus(text));
+    } catch (e) {
+      setInstalling(false);
+      setStatus("");
+      setError(`Update failed: ${String(e)}`);
+    }
+  };
+
+  return (
+    <div className="help-body" data-scope="help-version" onContextMenu={(e) => openMenu(e)}>
+      <section className="help-card help-about-head">
+        <div className="help-brand">
+          <img src={maskot} alt="" className="help-maskot" width={56} height={56} />
+          <span className="brand-mark" aria-hidden="true">◈</span> Forlite
+          <span className="brand-sep">·</span>
+          <span className="brand-ver">v{currentVersion || "unknown"}</span>
+        </div>
+        <div className="help-kv">
+          <span>Current version</span>
+          <b className="mono">v{info?.version ?? version ?? "unknown"}</b>
+        </div>
+        <div className="help-kv">
+          <span>Repository</span>
+          <a
+            href={repo}
+            className="link"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(repo);
+            }}
+          >
+            {repo}
+          </a>
+        </div>
+        <div className="version-actions">
+          <button className="btn btn-primary" onClick={() => void onCheck()} disabled={checking || installing}>
+            {checking ? "Checking…" : "Check update"}
+          </button>
+          {notice && (
+            <button className="btn" onClick={() => void onInstall()} disabled={installing}>
+              {installing ? "Updating…" : "Update now"}
+            </button>
+          )}
+        </div>
+        <p className="muted small">
+          {desktop
+            ? "Desktop app: AppImage builds self-update (signed, verified, then relaunch). .deb builds open the release page for a manual install."
+            : "Web mode: check for a newer release here; download and install the new build manually."}
+        </p>
+        {status && <div className="version-status">{status}</div>}
+        {error && <div className="landing-error" role="alert">{error}</div>}
+      </section>
+      {notice && (
+        <section className="help-card">
+          <h3>Update available: v{notice.version}</h3>
+          {notice.date && <div className="muted small">Published {notice.date}</div>}
+          {notice.notes && <pre className="version-notes">{notice.notes}</pre>}
+          <p className="muted small">
+            {notice.mode === "appimage"
+              ? "Update now downloads the new AppImage, verifies its signature, installs it, and relaunches Forlite."
+              : "Open the release page to download the new package and install it manually."}
+          </p>
+        </section>
       )}
     </div>
   );

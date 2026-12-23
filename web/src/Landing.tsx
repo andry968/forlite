@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, token, type CaseInfo, type CaseList } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
+import maskot from "./maskot.png";
 import { FolderIcon, fmtDate, fmtSize, ProgressBar } from "./util";
 
 type View = "home" | "new" | "open";
@@ -169,6 +170,7 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
     <div className="landing">
       <div className="landing-top">
         <div className="brand landing-brand">
+          <img src={maskot} alt="" className="landing-maskot" width={32} height={32} />
           <span className="brand-mark" aria-hidden="true">◈</span> Forlite
         </div>
       </div>

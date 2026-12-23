@@ -26,7 +26,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     group: "Navigation",
     keys: "Alt+1 … x",
     label: "Switch sub-tab in the active tab (Timeline, Artifacts, Annotations, Help)",
-    note: "Not active while typing in an input.",
+    note: "Help: 1 About, 2 Shortcuts, 3 Tools, 4 Version. Not active while typing in an input.",
   },
   {
     id: "nav.list",
@@ -82,7 +82,7 @@ export const SHORTCUTS: ShortcutDef[] = [
     group: "Panel",
     keys: "Ctrl+C",
     label: "Copy the selection inside the active section only",
-    note: "Web: selection is clamped to the active section. Desktop (Tauri) validation is planned.",
+    note: "Web and desktop (Tauri) both clamp copied text to the active section.",
   },
   {
     id: "dialog.close",

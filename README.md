@@ -36,6 +36,7 @@ Forlite brings disk image examination, filesystem analysis, artifact review, and
 | Annotations | Evidence tags and analyst notes |
 | Reports | Markdown, HTML, and JSON |
 | MCP bridge | Case inspection and annotation tools for compatible AI agents |
+| Desktop app | Linux x86_64 Tauri v2 bundle (.deb, AppImage) with bundled server/MCP and signed AppImage updates |
 
 ## Performance
 
@@ -102,6 +103,56 @@ Useful options:
 ```
 
 By default, Forlite opens its local web interface. The server binds to `127.0.0.1`.
+
+## Desktop App (Linux x86_64)
+
+Forlite is also available as a desktop app (Tauri v2) for Debian/Ubuntu-based Linux. The app
+bundles `forlite-server` and `forlite-mcp`, starts the local server on a random `127.0.0.1`
+port, and opens it in a native window. Closing the window stops the server.
+
+Download the latest `.deb` or `.AppImage` from GitHub Releases:
+<https://github.com/andry968/forlite/releases/latest>.
+
+Install dependencies and the `.deb` package:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 librsvg2-2
+sudo apt install ./Forlite_0.1.0_amd64.deb
+```
+
+Or run the AppImage directly:
+
+```bash
+chmod +x Forlite_0.1.0_amd64.AppImage
+./Forlite_0.1.0_amd64.AppImage
+```
+
+The AppImage does **not** bundle WebKitGTK/GTK; those system libraries must already be installed
+(the same packages listed above, without the `-dev` headers). The `.deb` package declares its
+runtime dependencies automatically. Web mode with `./run.sh` remains supported alongside the
+desktop app.
+
+### Updates
+
+Open **Help › Version** to see the current version (from `/api/version`) and to check for updates.
+The check is fail-safe: when the machine is offline or the request fails, Forlite shows
+`You need to be online to check for updates.` and keeps working. A silent check also runs at
+startup, and a new version shows a warning in the sidebar footer.
+
+- **AppImage**: self-update is built in. Forlite downloads the new AppImage, verifies its signature,
+  installs it, and relaunches.
+- **`.deb`**: does not self-update. The Update button opens the release page for a manual install.
+- **Web mode**: checks through the local server (`/api/update-check`, avoiding browser CORS) and
+  links to the release page for a manual download.
+
+### Web to Desktop Notes
+
+- Shortcuts are the same registry in both modes (`Ctrl+1..9`, `Alt+1..x`, `/`, `?`, `Esc`,
+  `Ctrl+O`, `Ctrl+B`, `Ctrl+A`, `Ctrl+C`). **Ctrl+C** copies only the selection inside the active
+  section in both web and desktop modes.
+- Desktop adds a bundled local server and `forlite-mcp`, a splash screen, single-instance behavior
+  (launching a second window focuses the existing one), and signed AppImage self-updates.
+- Web mode keeps working exactly as before through `./run.sh` and a browser.
 
 ## Investigation Workflow
 

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Forlite — lightweight disk forensics</title>
+    <meta
+      name="description"
+      content="Forlite is a lightweight local-first digital forensics workbench for examining disk images and investigating filesystem data."
+    />
+    <link rel="icon" type="image/png" href="maskot.png" />
+    <style>
+      :root {
+        --bg: #f5f6f8;
+        --surface: #ffffff;
+        --text: #1f2937;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --teal: #0d9488;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #13151a;
+          --surface: #1b1f27;
+          --text: #e5e7eb;
+          --muted: #9ca3af;
+          --line: #2a303b;
+          --accent: #3b82f6;
+          --accent-hover: #60a5fa;
+          --teal: #2dd4bf;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        line-height: 1.55;
+      }
+      a { color: var(--accent); }
+      a:hover { color: var(--accent-hover); }
+      .wrap { width: min(980px, 92vw); margin: 0 auto; }
+      header { padding: 22px 0 10px; display: flex; align-items: center; gap: 12px; }
+      .logo { width: 44px; height: 44px; image-rendering: pixelated; }
+      .brand { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
+      .tag { color: var(--muted); font-size: 13px; margin-left: auto; }
+      .hero {
+        display: flex;
+        align-items: center;
+        gap: 34px;
+        flex-wrap: wrap;
+        padding: 26px 0 30px;
+      }
+      .hero-maskot {
+        width: 220px;
+        height: 220px;
+        image-rendering: pixelated;
+        flex: none;
+      }
+      .hero-copy { flex: 1 1 320px; min-width: 260px; }
+      h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.2; }
+      .lead { margin: 0 0 18px; color: var(--muted); font-size: 16px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px 16px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .btn:hover { border-color: var(--accent); color: var(--text); }
+      .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+      .meta { font-size: 12.5px; color: var(--muted); }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 12px;
+        padding: 6px 0 26px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+      .card h2 { margin: 0 0 6px; font-size: 14px; }
+      .card p { margin: 0; font-size: 13px; color: var(--muted); }
+      .install {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 26px;
+      }
+      .install h2 { margin: 0 0 8px; font-size: 14px; }
+      pre {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        overflow-auto;
+        font-size: 12px;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 16px 0 28px;
+        font-size: 12.5px;
+        color: var(--muted);
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <img class="logo" src="maskot.png" alt="Forlite mascot" />
+        <div class="brand">Forlite</div>
+        <div class="tag" id="version-tag">Linux x86_64</div>
+      </header>
+
+      <section class="hero">
+        <img class="hero-maskot" src="maskot.png" alt="Forlite axolotl mascot" />
+        <div class="hero-copy">
+          <h1>Lightweight disk forensics, local-first.</h1>
+          <p class="lead">
+            Open a case, index evidence disk images, and inspect their contents without a JVM or
+            external search server. Native Rust readers, SQLite + FTS5 search, timeline, artifacts,
+            triage, reports, and an MCP bridge for AI agents.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" id="download-appimage" href="https://github.com/andry968/forlite/releases/latest">
+              Download AppImage
+            </a>
+            <a class="btn" id="download-deb" href="https://github.com/andry968/forlite/releases/latest">
+              Download .deb
+            </a>
+            <a class="btn" href="https://github.com/andry968/forlite">GitHub repository</a>
+          </div>
+          <div class="meta" id="release-meta">Latest stable release · Linux x86_64 · web mode via ./run.sh</div>
+        </div>
+      </section>
+
+      <section class="grid">
+        <div class="card">
+          <h2>Native readers</h2>
+          <p>Raw, IMG, DD, VDI, VMDK, QCOW2; ext2/3/4, NTFS, FAT, exFAT, SquashFS, CPIO; LVM2 and LUKS1/2 unlock in memory.</p>
+        </div>
+        <div class="card">
+          <h2>Case workspace</h2>
+          <p>Case-first landing, multiple evidence sources, file/content search, overview dashboard, timeline list and cluster.</p>
+        </div>
+        <div class="card">
+          <h2>Artifacts &amp; triage</h2>
+          <p>Email (EML/MBOX), browser history, deleted and carved files, extension mismatch, encryption signals, interesting files.</p>
+        </div>
+        <div class="card">
+          <h2>Reports &amp; MCP</h2>
+          <p>Markdown, HTML, and JSON reports. Connect AI agents through forlite-mcp while evidence stays read-only.</p>
+        </div>
+        <div class="card">
+          <h2>Desktop app</h2>
+          <p>Tauri v2 wrapper with a bundled local server, bundled forlite-mcp, single instance, and signed AppImage updates.</p>
+        </div>
+        <div class="card">
+          <h2>Local &amp; private</h2>
+          <p>Binds to 127.0.0.1 with a session token. No telemetry, no cloud; only the explicit update check uses the network.</p>
+        </div>
+      </section>
+
+      <section class="install">
+        <h2>Install on Debian / Ubuntu</h2>
+        <pre><code>sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
+sudo apt install ./Forlite_0.1.0_amd64.deb</code></pre>
+        <p class="meta">
+          The AppImage also needs system WebKitGTK/GTK libraries (they are not bundled). Web mode is
+          still available with <code>./run.sh</code>.
+        </p>
+      </section>
+
+      <footer>
+        <span>Forlite · GPL-3.0-only</span>
+        <a href="https://github.com/andry968/forlite">github.com/andry968/forlite</a>
+        <a href="latest.json">latest.json</a>
+      </footer>
+    </div>
+
+    <script>
+      (function () {
+        var appImage = document.getElementById("download-appimage");
+        var deb = document.getElementById("download-deb");
+        var tag = document.getElementById("version-tag");
+        var meta = document.getElementById("release-meta");
+        var releasesLatest = "https://github.com/andry968/forlite/releases/latest";
+        function setRelease(version, url) {
+          var clean = String(version || "").replace(/^v/, "");
+          if (!clean) return;
+          tag.textContent = "v" + clean + " · Linux x86_64";
+          if (url) {
+            appImage.href = url;
+          } else {
+            appImage.href =
+              "https://github.com/andry968/forlite/releases/download/v" +
+              clean +
+              "/Forlite_" +
+              clean +
+              "_amd64.AppImage";
+          }
+          deb.href =
+            "https://github.com/andry968/forlite/releases/download/v" +
+            clean +
+            "/Forlite_" +
+            clean +
+            "_amd64.deb";
+          meta.textContent =
+            "Latest release v" + clean + " · Linux x86_64 · web mode via ./run.sh";
+        }
+        fetch("latest.json", { cache: "no-store" })
+          .then(function (r) {
+            if (!r.ok) throw new Error("manifest unavailable");
+            return r.json();
+          })
+          .then(function (j) {
+            var platform = j && j.platforms && j.platforms["linux-x86_64"];
+            setRelease(j && j.version, platform && platform.url);
+          })
+          .catch(function () {
+            appImage.href = releasesLatest;
+            deb.href = releasesLatest;
+          });
+      })();
+    </script>
+  </body>
+</html>

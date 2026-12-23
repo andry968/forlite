@@ -11,6 +11,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
@@ -67,6 +68,12 @@ struct Args {
     /// Runtime state file read by `forlite-mcp` (default ~/.forlite/active.json).
     #[arg(long, env = "FORLITE_STATE_FILE")]
     state_file: Option<PathBuf>,
+    /// Exit cleanly when stdin reaches EOF (used by the Tauri desktop sidecar).
+    #[arg(long)]
+    watch_stdin: bool,
+    /// Exit cleanly when this parent PID is no longer alive (desktop sidecar watchdog).
+    #[arg(long)]
+    parent_pid: Option<u32>,
 }
 
 struct ActiveCase {
@@ -144,6 +151,127 @@ fn default_state_file() -> PathBuf {
     std::env::temp_dir().join("forlite").join("active.json")
 }
 
+const REPO_URL: &str = "https://github.com/andry968/forlite";
+const UPDATE_ENDPOINT: &str = "https://andry968.github.io/forlite/latest.json";
+const OFFLINE_UPDATE_MSG: &str = "You need to be online to check for updates.";
+
+fn update_endpoint() -> String {
+    std::env::var("FORLITE_UPDATE_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| UPDATE_ENDPOINT.to_string())
+}
+
+/// Compare two dotted versions (`x.y.z`, optional `-prerelease`).
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn split(v: &str) -> (Vec<u64>, Option<&str>) {
+        let v = v.trim().trim_start_matches('v');
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (v, None),
+        };
+        let nums = core
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>();
+        (nums, pre)
+    }
+    let (an, ap) = split(a);
+    let (bn, bp) = split(b);
+    for i in 0..an.len().max(bn.len()).max(3) {
+        let x = an.get(i).copied().unwrap_or(0);
+        let y = bn.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    match (ap, bp) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+async fn check_update_from(endpoint: &str, current: &str) -> Value {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .connect_timeout(Duration::from_secs(2))
+        .user_agent(format!("Forlite/{current}"))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "current_version": current,
+                "update_available": false,
+                "error": OFFLINE_UPDATE_MSG,
+            });
+        }
+    };
+    let body = match client.get(endpoint).send().await {
+        Ok(res) if res.status().is_success() => match res.text().await {
+            Ok(t) => t,
+            Err(_) => {
+                return json!({
+                    "ok": false,
+                    "current_version": current,
+                    "update_available": false,
+                    "error": OFFLINE_UPDATE_MSG,
+                });
+            }
+        },
+        _ => {
+            return json!({
+                "ok": false,
+                "current_version": current,
+                "update_available": false,
+                "error": OFFLINE_UPDATE_MSG,
+            });
+        }
+    };
+    let manifest: Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "current_version": current,
+                "update_available": false,
+                "error": OFFLINE_UPDATE_MSG,
+            });
+        }
+    };
+    let Some(latest) = manifest.get("version").and_then(|v| v.as_str()) else {
+        return json!({
+            "ok": false,
+            "current_version": current,
+            "update_available": false,
+            "error": OFFLINE_UPDATE_MSG,
+        });
+    };
+    let notes = manifest.get("notes").and_then(|v| v.as_str());
+    let pub_date = manifest.get("pub_date").and_then(|v| v.as_str());
+    let url = manifest
+        .get("platforms")
+        .and_then(|p| p.get("linux-x86_64"))
+        .and_then(|p| p.get("url"))
+        .and_then(|v| v.as_str());
+    let update_available = compare_versions(latest, current) == std::cmp::Ordering::Greater;
+    json!({
+        "ok": true,
+        "current_version": current,
+        "latest_version": latest,
+        "update_available": update_available,
+        "notes": notes,
+        "pub_date": pub_date,
+        "url": url,
+        "release_url": format!("{REPO_URL}/releases/tag/v{}", latest.trim_start_matches('v')),
+    })
+}
+
 fn build_router(state: App) -> Router {
     Router::new()
         .route("/api/cases", get(api_cases).post(api_create_case))
@@ -151,6 +279,8 @@ fn build_router(state: App) -> Router {
         .route("/api/cases/{id}/close", post(api_close_case))
         .route("/api/cases/{id}", axum::routing::delete(api_delete_case))
         .route("/api/state", get(api_state))
+        .route("/api/version", get(api_version))
+        .route("/api/update-check", get(api_update_check))
         .route("/api/sources", post(api_add_source))
         .route("/api/sources/{id}", axum::routing::delete(api_delete_source))
         .route("/api/dir", get(api_dir))
@@ -213,8 +343,63 @@ fn build_router(state: App) -> Router {
         .with_state(state)
 }
 
-async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+async fn shutdown_signal(watch_stdin: bool, parent_pid: Option<u32>) {
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+    let tx = Arc::new(Mutex::new(Some(tx)));
+    let trigger = {
+        let tx = tx.clone();
+        move || {
+            if let Some(s) = tx.lock().unwrap().take() {
+                let _ = s.send(());
+            }
+        }
+    };
+    if watch_stdin {
+        let trigger = trigger.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            let mut stdin = std::io::stdin();
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => {
+                        trigger();
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+    }
+    if let Some(pid) = parent_pid {
+        if pid != 0 && pid != std::process::id() {
+            let trigger = trigger.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(1000));
+                if !Path::new("/proc").join(pid.to_string()).exists() {
+                    trigger();
+                    break;
+                }
+            });
+        }
+    }
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            s.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+        _ = &mut rx => {}
+    }
 }
 
 #[tokio::main]
@@ -272,7 +457,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let app = build_router(state.clone());
 
-    let url = format!("http://{addr}/?token={}", state.token);
+    let url = format!("http://127.0.0.1:{port}/?token={}", state.token);
     println!("forlite server");
     if let Some(p) = &args.case {
         println!("  case : {}", p.display());
@@ -286,7 +471,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(args.watch_stdin, args.parent_pid))
         .await?;
     mcp_api::remove_active_state_if_owner(&state_file, std::process::id(), port, &token);
     Ok(())
@@ -319,6 +504,20 @@ async fn auth_mw(State(st): State<App>, req: Request, next: Next) -> Response {
         }
     }
     next.run(req).await
+}
+
+async fn api_version() -> Json<Value> {
+    Json(json!({
+        "name": "Forlite",
+        "version": env!("CARGO_PKG_VERSION"),
+        "repo": REPO_URL,
+    }))
+}
+
+async fn api_update_check() -> Json<Value> {
+    let endpoint = update_endpoint();
+    let current = env!("CARGO_PKG_VERSION");
+    Json(check_update_from(&endpoint, current).await)
 }
 
 // ---------------- case store (M5) ----------------
@@ -2614,4 +2813,126 @@ async fn api_carved_export(
     })
     .await?;
     Ok(Json(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_app() -> Router {
+        let dir = std::env::temp_dir().join(format!(
+            "forlite_server_version_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let (events, _) = tokio::sync::broadcast::channel::<String>(4);
+        build_router(App {
+            cases_dir: dir.join("cases"),
+            active: Arc::new(Mutex::new(None)),
+            token: Arc::new("test-token".to_string()),
+            events,
+            port: 0,
+            state_file: dir.join("active.json"),
+        })
+    }
+
+    #[tokio::test]
+    async fn api_version_requires_token_and_works_without_case() {
+        let app = test_app();
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version")
+                    .header("x-forlite-token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 64 * 1024).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["repo"], REPO_URL);
+
+        let query = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version?token=test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(query.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn version_compare_orders_releases_and_prereleases() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_versions("0.1.1", "0.1.0"), Greater);
+        assert_eq!(compare_versions("0.1.0", "0.1.0"), Equal);
+        assert_eq!(compare_versions("0.1.0", "0.1.1"), Less);
+        assert_eq!(compare_versions("v1.2.3", "1.2.3"), Equal);
+        assert_eq!(compare_versions("1.10.0", "1.9.9"), Greater);
+        assert_eq!(compare_versions("0.1.1-beta", "0.1.0"), Greater);
+        assert_eq!(compare_versions("0.1.0", "0.1.0-beta"), Greater);
+        assert_eq!(compare_versions("0.1.0-beta.1", "0.1.0-beta.2"), Less);
+    }
+
+    #[tokio::test]
+    async fn update_check_is_fail_safe_offline() {
+        let v = check_update_from("http://127.0.0.1:1/latest.json", "0.1.0").await;
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["update_available"], false);
+        assert_eq!(v["error"], OFFLINE_UPDATE_MSG);
+    }
+
+    #[tokio::test]
+    async fn update_check_reads_manifest_and_compares_versions() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"version":"9.9.9","notes":"test","pub_date":"2026-12-23T00:00:00Z","platforms":{"linux-x86_64":{"signature":"x","url":"https://example.test/Forlite_9.9.9_amd64.AppImage"}}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let endpoint = format!("http://{addr}/latest.json");
+        let v = check_update_from(&endpoint, "0.1.0").await;
+        let _ = server.await;
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["update_available"], true);
+        assert_eq!(v["latest_version"], "9.9.9");
+        assert_eq!(v["notes"], "test");
+        assert!(v["url"].as_str().unwrap().ends_with(".AppImage"));
+        assert_eq!(
+            v["release_url"],
+            "https://github.com/andry968/forlite/releases/tag/v9.9.9"
+        );
+    }
 }

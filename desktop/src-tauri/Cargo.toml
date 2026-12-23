@@ -1,0 +1,21 @@
+[package]
+name = "forlite-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Forlite desktop app (Tauri v2 wrapper for the local server)"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-shell = "2.6.0"
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-single-instance = "2.5.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"

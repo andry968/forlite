@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-mode"
+description = "Enables the install_mode command without any pre-configured scope."
+commands.allow = ["install_mode"]
+
+[[permission]]
+identifier = "deny-install-mode"
+description = "Denies the install_mode command without any pre-configured scope."
+commands.deny = ["install_mode"]

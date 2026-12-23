@@ -18,6 +18,7 @@ import {
   type TriageReport,
 } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
+import { silentUpdateNotice, type UpdateNotice } from "./desktop";
 import { HelpView, type HelpKind } from "./Help";
 import { Landing } from "./Landing";
 import { McpView } from "./McpDialog";
@@ -135,6 +136,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     return saved === "notes" ? "notes" : "tags";
   });
   const [helpKind, setHelpKind] = useState<HelpKind>("about");
+  const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null);
   const [timelineKind, setTimelineKind] = useState<"list" | "cluster">("list");
   const [timelineRange, setTimelineRange] = useState<{ from: number; to: number } | null>(null);
   const [timelineCluster, setTimelineCluster] = useState<TimelineCluster | null>(null);
@@ -218,6 +220,17 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Silent startup update check: short timeout, failures are ignored.
+  useEffect(() => {
+    let alive = true;
+    void silentUpdateNotice().then((n) => {
+      if (alive && n) setUpdateNotice(n);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const replaceTagsInContent = (updater: (tags: Tag[]) => Tag[]) => {
     setContent((c) => (c ? { ...c, tags: updater(c.tags) } : c));
@@ -327,7 +340,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [deleteReq, deletingSource]);
-  // Navigasi shortcut (registry `shortcuts.ts`): Ctrl+1..8 top-level tab,
+  // Navigasi shortcut (registry `shortcuts.ts`): Ctrl+1..9 top-level tab,
   // Alt+1..x sub-tab, / search, ? Help, Ctrl+O add source, Ctrl+B sidebar,
   // Ctrl+A select all scoped, Ctrl+C copy scoped, Esc tutup overlay teratas.
   useEffect(() => {
@@ -394,9 +407,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         } else if (panel === "annotations" && n <= 2) {
           e.preventDefault();
           setAnnKind(n === 1 ? "tags" : "notes");
-        } else if (panel === "help" && n <= 3) {
+        } else if (panel === "help" && n <= 4) {
           e.preventDefault();
-          setHelpKind(n === 1 ? "about" : n === 2 ? "shortcuts" : "tools");
+          setHelpKind(n === 1 ? "about" : n === 2 ? "shortcuts" : n === 3 ? "tools" : "version");
         }
         return;
       }
@@ -1118,7 +1131,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     { key: "triage", label: "Triage", title: "CTF triage: flags, suspicious names, deleted files" },
     { key: "report", label: "Report", title: "Interactive case report" },
     { key: "mcp", label: "MCP", title: "Connect AI agents over MCP (setup, harness install, manual config)" },
-    { key: "help", label: "Help", title: "About Forlite, keyboard shortcuts, and tools" },
+    { key: "help", label: "Help", title: "About Forlite, keyboard shortcuts, tools, and version" },
   ];
 
   const placeholder =
@@ -1315,6 +1328,20 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
 
             <div className="side-foot">
               <div className="muted small">Forlite · local 127.0.0.1</div>
+              {updateNotice && (
+                <button
+                  className="btn small side-update-btn"
+                  onClick={() => {
+                    setQuery("");
+                    setRawHit(null);
+                    setPanel("help");
+                    setHelpKind("version");
+                  }}
+                  title="Open Help › Version"
+                >
+                  Update available: v{updateNotice.version}
+                </button>
+              )}
               <button className="btn small close-case-btn" onClick={() => void closeCase()} title="Close this case and return to the case landing page">
                 Close case
               </button>
