@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, token, type CaseInfo, type CaseList } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
-import maskot from "./maskot.png";
-import { FolderIcon, fmtDate, fmtSize, ProgressBar } from "./util";
+import { Logo } from "./Logo";
+import { FolderIcon, fmtDate, ProgressBar } from "./util";
 
 type View = "home" | "new" | "open";
 
@@ -168,13 +168,6 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
 
   return (
     <div className="landing">
-      <div className="landing-top">
-        <div className="brand landing-brand">
-          <img src={maskot} alt="" className="landing-maskot" width={32} height={32} />
-          <span className="brand-mark" aria-hidden="true">◈</span> Forlite
-        </div>
-      </div>
-
       {error && (
         <div className="landing-error" role="alert" onClick={() => setError(null)} title="Click to dismiss">
           {error}
@@ -182,32 +175,33 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
       )}
 
       {view === "home" && (
-        <div className="landing-body">
-          <h1 className="landing-title">Choose a case</h1>
-          <p className="landing-sub">
-            Start a new case with an evidence image, or reopen a saved case. No host step, no wizard.
-          </p>
-          {list?.active && list.active_title && (
-            <div className="resume-banner">
-              <div>
-                <b>Current case open:</b> {list.active_title}
-              </div>
-              <button className="btn btn-primary" onClick={onEnter}>
-                Resume case
+        <div className="landing-home">
+          <div className="landing-brandpane">
+            <Logo size={320} className="landing-logo" alt="Forlite logo" />
+          </div>
+          <div className="landing-choosepane">
+            <h1 className="landing-title">Choose a case</h1>
+            <p className="landing-sub">
+              Start a new case with an evidence image, or reopen a saved case. No host step, no wizard.
+            </p>
+            <div className="landing-choices">
+              <button className="landing-choice" onClick={() => setView("new")}>
+                <div className="choice-icon plus" aria-hidden="true">+</div>
+                <div className="choice-copy">
+                  <div className="choice-title">New Case</div>
+                  <div className="choice-desc muted">Name the case, pick an evidence image, and start indexing immediately.</div>
+                </div>
+              </button>
+              <button className="landing-choice" onClick={() => setView("open")}>
+                <div className="choice-icon folder" aria-hidden="true"><FolderIcon size={40} /></div>
+                <div className="choice-copy">
+                  <div className="choice-title">Open Case</div>
+                  <div className="choice-desc muted">
+                    {list ? `${list.cases.length} saved ${list.cases.length === 1 ? "case" : "cases"} in the cases folder` : "Browse saved cases"}
+                  </div>
+                </div>
               </button>
             </div>
-          )}
-          <div className="landing-choices">
-            <button className="landing-choice" onClick={() => setView("new")}>
-              <div className="choice-title">New case</div>
-              <div className="choice-desc muted">Name the case, pick an evidence image, and start indexing immediately.</div>
-            </button>
-            <button className="landing-choice" onClick={() => setView("open")}>
-              <div className="choice-title">Open case</div>
-              <div className="choice-desc muted">
-                {list ? `${list.cases.length} saved ${list.cases.length === 1 ? "case" : "cases"} in the cases folder` : "Browse saved cases"}
-              </div>
-            </button>
           </div>
         </div>
       )}
@@ -349,7 +343,7 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
         </div>
       )}
       <div className="landing-foot muted small">
-        Forlite · local 127.0.0.1 · evidence is read-only · {fmtSize(0) === "0 B" ? "" : ""}
+        local 127.0.0.1 · evidence is read-only
       </div>
     </div>
   );

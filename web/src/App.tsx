@@ -52,6 +52,7 @@ import {
   type OpenMenu,
   type TreeBuild,
   type TreeNode,
+  UI_SCALE,
   ProgressBar,
 } from "./util";
 
@@ -123,7 +124,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     const saved = Number(typeof localStorage !== "undefined" ? localStorage.getItem("forlite.previewWidth") : "");
     return Number.isFinite(saved) && saved >= PREVIEW_MIN ? saved : defaultPreviewWidth();
   });
-  const [areaW, setAreaW] = useState<number>(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
+  const [areaW, setAreaW] = useState<number>(() =>
+    typeof window === "undefined" ? 1280 : Math.round(window.innerWidth / UI_SCALE)
+  );
   const areaRef = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState("");
@@ -470,7 +473,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
-    const update = () => setAreaW(el.clientWidth || window.innerWidth);
+    const update = () => setAreaW(el.clientWidth || Math.round(window.innerWidth / UI_SCALE));
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -843,8 +846,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       items.push(...opts.extra);
     }
     setMenu({
-      x: Math.min(e.clientX, window.innerWidth - 200),
-      y: Math.min(e.clientY, window.innerHeight - 32 * items.length - 16),
+      x: Math.min(e.clientX / UI_SCALE, window.innerWidth / UI_SCALE - 200),
+      y: Math.min(e.clientY / UI_SCALE, window.innerHeight / UI_SCALE - 32 * items.length - 16),
       items,
     });
   }, [copyToClipboard]);
@@ -1107,7 +1110,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     const startX = e.clientX;
     const startW = effPreviewW;
     const move = (ev: PointerEvent) => {
-      const next = startW - (ev.clientX - startX);
+      const next = startW - (ev.clientX - startX) / UI_SCALE;
       setPreviewWidth(Math.min(Math.max(next, PREVIEW_MIN), maxPreview));
     };
     const up = () => {
@@ -1146,15 +1149,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   return (
     <div className="app">
       <header className="topbar two-rows">
-        <div className="topbar-row1">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true">◈</span> Forlite
-            <span className="brand-sep">·</span>
-            <span className="case-title" title={st?.case_path ?? ""}>{st?.case_title ?? st?.case ?? ""}</span>
-            <span className="brand-sep">·</span>
-            <span className="brand-ver">v{st?.version ?? "…"}</span>
-          </div>
-        </div>
         <div className="topbar-row2">
           <nav className="text-nav" aria-label="Views">
             {navItems.map((it) => (
@@ -1235,6 +1229,10 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
             >
               &gt;
             </button>
+            <div className="case-head" title={st?.case_path ?? ""}>
+              <div className="case-head-label">CASE</div>
+              <div className="case-head-title">{st?.case_title ?? st?.case ?? ""}</div>
+            </div>
             <div className="add-box">
               <div className="side-title">ADD DATA SOURCE</div>
               <div className="path-pick-row">

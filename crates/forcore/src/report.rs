@@ -588,9 +588,10 @@ pub fn render_html(r: &CaseReport) -> String {
     let mut o = String::new();
     o.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
     o.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+    o.push_str("<meta name=\"color-scheme\" content=\"light\">");
     o.push_str("<title>Forlite Case Report</title><style>");
     o.push_str(
-        "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;color:#1b2330;background:#fff;line-height:1.45}\
+        "html{color-scheme:light}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px;color:#1b2330;background:#fff;line-height:1.45}\
          h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:28px 0 10px;border-bottom:1px solid #d7dde6;padding-bottom:4px}\
          h3{font-size:15px;margin:18px 0 8px}\
          table{border-collapse:collapse;width:100%;margin:8px 0 14px;font-size:13px}\

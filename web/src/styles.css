@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   /* Light Swiss/minimal workbench palette (see REDESIGN.md §3) */
   --bg: #f5f6f8;
   --chrome: #e7ebf0;
@@ -9,10 +10,10 @@
   --text: #1f2937;
   --muted: #5b6472;
   --text-strong: #111827;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #e8f0fe;
-  --accent-border: #afc8f5;
+  --accent: #3f4651;
+  --accent-hover: #2b3038;
+  --accent-soft: rgba(15, 23, 42, 0.07);
+  --accent-border: rgba(15, 23, 42, 0.16);
   --folder: #b45309;
   --green: #15803d;
   --red: #b91c1c;
@@ -20,7 +21,7 @@
   --warn-bg: #fff8e6;
   --warn-border: #e6c27a;
   --warn-text: #8a4b08;
-  --focus: #2563eb;
+  --focus: #3f4651;
   --shadow-modal: 0 18px 48px rgba(15, 23, 42, 0.18);
   /* Overview chart palette (varied, bright/vivid rather than pastel) */
   --chart-1: #14b8a6;
@@ -41,10 +42,22 @@
 }
 
 html,
-body,
-#root {
+body {
   height: 100%;
   margin: 0;
+}
+
+html {
+  color-scheme: light;
+}
+
+/* Global UI scale: 125% of the original 100% layout. */
+#root {
+  width: 80%;
+  height: 80%;
+  transform: scale(1.25);
+  transform-origin: top left;
+  overflow: hidden;
 }
 
 body {
@@ -140,10 +153,10 @@ button {
   white-space: nowrap;
 }
 
-.brand-mark {
-  color: var(--accent);
-  font-size: 15px;
-  line-height: 1;
+.logo-img {
+  display: block;
+  flex: none;
+  object-fit: contain;
 }
 
 .top-search {
@@ -220,6 +233,7 @@ button {
 .btn-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
+  box-shadow: inset 2px 0 0 var(--accent);
   color: var(--accent-hover);
   font-weight: 600;
 }
@@ -272,11 +286,18 @@ button {
 }
 .input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 3px rgba(63, 70, 81, 0.18);
 }
 select.input {
   padding-right: 6px;
   height: 28px;
+  background: #ffffff;
+  color: #1f2937;
+  color-scheme: light;
+}
+select.input option {
+  background: #ffffff;
+  color: #1f2937;
 }
 
 .chk {
@@ -595,8 +616,12 @@ select.input {
 .row:hover td {
   background: var(--surface);
 }
-.row.selected td {
+.row.selected td,
+.row.selected:hover td {
   background: var(--accent-soft);
+}
+.row.selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .row.deleted td {
   color: var(--muted);
@@ -834,7 +859,7 @@ select.input {
 }
 .tag-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+  box-shadow: 0 0 0 2px rgba(63, 70, 81, 0.16);
 }
 
 .tabs {
@@ -1003,7 +1028,7 @@ select.input {
   padding: 8px 14px;
   border-radius: 6px;
   font-size: 12.5px;
-  max-width: 70vw;
+  max-width: calc(80vw - 32px);
   cursor: pointer;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
   z-index: 40;
@@ -1325,7 +1350,7 @@ select.input {
   overflow: hidden;
 }
 .confirm-modal {
-  width: min(460px, 92vw);
+  width: min(460px, 100%);
 }
 .confirm-body {
   padding: 14px 16px;
@@ -1393,8 +1418,8 @@ select.input {
   transition: width 0.25s ease;
 }
 .browse-modal {
-  width: min(880px, 94vw);
-  height: min(76vh, 680px);
+  width: min(880px, 100%);
+  height: min(680px, 100%);
 }
 .modal-head {
   display: flex;
@@ -1620,7 +1645,7 @@ select.input {
 
 /* ================= M5/M6/M7 additions ================= */
 
-/* ---------- two-row topbar ---------- */
+/* ---------- topbar rows ---------- */
 .topbar.two-rows {
   display: flex;
   flex-direction: column;
@@ -1631,16 +1656,26 @@ select.input {
   gap: 0;
   flex-wrap: nowrap;
 }
-.topbar-row1 {
-  display: flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 12px;
+.case-head {
+  padding: 12px 12px 10px;
   border-bottom: 1px solid var(--line-soft);
-}
-.topbar-row1 .brand {
-  gap: 7px;
+  flex: none;
   min-width: 0;
+}
+.case-head-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.7px;
+  color: var(--muted);
+}
+.case-head-title {
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .brand-sep {
   color: var(--muted);
@@ -1802,23 +1837,37 @@ select.input {
   display: flex;
   flex-direction: column;
 }
-.landing-top {
-  display: flex;
+.landing-home {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(320px, 1.15fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 22px;
-  background: var(--chrome);
-  border-bottom: 1px solid var(--line);
-  flex: none;
+  gap: 40px;
+  width: min(980px, 100%);
+  margin: auto;
+  padding: 40px 24px 24px;
+  flex: 1 0 auto;
 }
-.landing-brand {
-  font-size: 15px;
+.landing-brandpane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+.landing-logo {
+  width: 320px;
+  height: 320px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+}
+.landing-choosepane {
+  min-width: 0;
 }
 .landing-body {
-  width: min(760px, 94vw);
+  width: min(760px, 100%);
   margin: 36px auto 20px;
-  padding: 0 4px;
+  padding: 0 24px;
 }
 .landing-title {
   margin: 0 0 6px;
@@ -1841,10 +1890,13 @@ select.input {
 }
 .landing-choices {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  grid-template-columns: 1fr;
+  gap: 12px;
 }
 .landing-choice {
+  display: flex;
+  align-items: center;
+  gap: 16px;
   text-align: left;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1856,6 +1908,31 @@ select.input {
 .landing-choice:hover {
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+.choice-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  color: var(--accent);
+}
+.choice-icon.plus {
+  font-size: 40px;
+  font-weight: 400;
+}
+.choice-icon.folder {
+  color: var(--folder);
+}
+.choice-icon .ico {
+  width: 40px;
+  height: 40px;
+}
+.choice-copy {
+  flex: 1;
+  min-width: 0;
 }
 .choice-title {
   font-size: 15px;
@@ -1880,7 +1957,7 @@ select.input {
   font-size: 12.5px;
 }
 .landing-error {
-  width: min(760px, 94vw);
+  width: min(760px, 100%);
   margin: 14px auto 0;
   background: var(--red-soft);
   border: 1px solid #eab5b5;
@@ -1960,9 +2037,14 @@ select.input {
   border-top: 1px solid var(--line-soft);
   flex: none;
 }
-@media (max-width: 760px) {
-  .landing-choices {
+@media (max-width: 960px) {
+  .landing-home {
     grid-template-columns: 1fr;
+    gap: 24px;
+    padding-top: 28px;
+  }
+  .landing-logo {
+    width: 220px;
   }
 }
 
@@ -1983,7 +2065,7 @@ select.input {
   flex-direction: column;
   gap: 7px;
   padding: 8px 12px;
-  max-height: 46vh;
+  max-height: 46%;
   overflow: auto;
 }
 .pv-group {
@@ -2447,7 +2529,7 @@ select.input {
     flex: 1 1 180px;
   }
   .pv-meta.grouped {
-    max-height: 38vh;
+    max-height: 38%;
   }
 }
 
@@ -3102,8 +3184,8 @@ body.resizing-row {
 
 /* ---------- M9 interesting-file rules modal ---------- */
 .rules-modal {
-  width: min(880px, 94vw);
-  max-height: 84vh;
+  width: min(880px, 100%);
+  max-height: 100%;
 }
 .rules-body {
   flex: 1;
@@ -3250,7 +3332,7 @@ body.resizing-row {
   right: 0;
   z-index: 40;
   width: 270px;
-  max-width: calc(100vw - 40px);
+  max-width: calc(80vw - 40px);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -3668,8 +3750,8 @@ body.resizing-row {
   cursor: default;
 }
 .filetypes-modal {
-  width: min(720px, 92vw);
-  max-height: 88vh;
+  width: min(720px, 100%);
+  max-height: 100%;
 }
 .filetypes-body {
   padding: 14px 16px 16px;
@@ -4269,8 +4351,8 @@ tr.row.kbd-sel td:first-child {
 
 /* ---------- M12 MCP setup dialog ---------- */
 .mcp-modal {
-  width: min(780px, 94vw);
-  max-height: min(86vh, 820px);
+  width: min(780px, 100%);
+  max-height: min(100%, 820px);
 }
 .mcp-body {
   padding: 14px 16px 18px;
@@ -4425,17 +4507,9 @@ tr.row.kbd-sel td:first-child {
   max-height: 190px;
 }
 
-/* ---------- M13 desktop / version / maskot ---------- */
-.landing-maskot {
-  width: 32px;
-  height: 32px;
-  image-rendering: pixelated;
+/* ---------- M13 desktop / version / logo (M14) ---------- */
+.help-logo {
   flex: none;
-}
-.help-maskot {
-  image-rendering: pixelated;
-  flex: none;
-  border-radius: 6px;
 }
 .version-actions {
   display: flex;

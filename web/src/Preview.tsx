@@ -24,6 +24,7 @@ import {
   KIND_DIR,
   modeString,
   type OpenMenu,
+  UI_SCALE,
 } from "./util";
 
 type Tab = "text" | "hex" | "metadata" | "strings" | "image" | "archive" | "document" | "email";
@@ -261,7 +262,7 @@ export function Preview({
     const startY = e.clientY;
     const startH = metaHeight ?? e.currentTarget.previousElementSibling?.clientHeight ?? 160;
     const move = (ev: PointerEvent) => {
-      setMetaHeight(clampMeta(startH + (ev.clientY - startY)));
+      setMetaHeight(clampMeta(startH + (ev.clientY - startY) / UI_SCALE));
     };
     const up = () => {
       document.body.classList.remove("resizing-row");

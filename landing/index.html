@@ -8,7 +8,7 @@
       name="description"
       content="Forlite is a lightweight local-first digital forensics workbench for examining disk images and investigating filesystem data."
     />
-    <link rel="icon" type="image/png" href="maskot.png" />
+    <link rel="icon" type="image/png" href="favicon.png" />
     <style>
       :root {
         --bg: #f5f6f8;
@@ -16,8 +16,8 @@
         --text: #1f2937;
         --muted: #6b7280;
         --line: #e5e7eb;
-        --accent: #2563eb;
-        --accent-hover: #1d4ed8;
+        --accent: #3f4651;
+        --accent-hover: #2b3038;
         --teal: #0d9488;
         color-scheme: light dark;
       }
@@ -28,8 +28,8 @@
           --text: #e5e7eb;
           --muted: #9ca3af;
           --line: #2a303b;
-          --accent: #3b82f6;
-          --accent-hover: #60a5fa;
+          --accent: #5b6472;
+          --accent-hover: #737d8c;
           --teal: #2dd4bf;
         }
       }
@@ -45,7 +45,7 @@
       a:hover { color: var(--accent-hover); }
       .wrap { width: min(980px, 92vw); margin: 0 auto; }
       header { padding: 22px 0 10px; display: flex; align-items: center; gap: 12px; }
-      .logo { width: 44px; height: 44px; image-rendering: pixelated; }
+      .logo { width: 40px; height: 40px; object-fit: contain; flex: none; }
       .brand { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
       .tag { color: var(--muted); font-size: 13px; margin-left: auto; }
       .hero {
@@ -55,12 +55,14 @@
         flex-wrap: wrap;
         padding: 26px 0 30px;
       }
-      .hero-maskot {
-        width: 220px;
-        height: 220px;
-        image-rendering: pixelated;
+      .hero-logo {
+        width: 200px;
+        height: 200px;
+        object-fit: contain;
         flex: none;
       }
+      .tagline { color: var(--muted); font-size: 13px; letter-spacing: 0.4px; }
+      .brand-block { display: flex; flex-direction: column; gap: 2px; }
       .hero-copy { flex: 1 1 320px; min-width: 260px; }
       h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.2; }
       .lead { margin: 0 0 18px; color: var(--muted); font-size: 16px; }
@@ -127,13 +129,16 @@
   <body>
     <div class="wrap">
       <header>
-        <img class="logo" src="maskot.png" alt="Forlite mascot" />
-        <div class="brand">Forlite</div>
+        <img class="logo" src="icon.png" alt="Forlite logo" />
+        <div class="brand-block">
+          <div class="brand">Forlite</div>
+          <div class="tagline">Light | Fast | MCP</div>
+        </div>
         <div class="tag" id="version-tag">Linux x86_64</div>
       </header>
 
       <section class="hero">
-        <img class="hero-maskot" src="maskot.png" alt="Forlite axolotl mascot" />
+        <img class="hero-logo" src="icon.png" alt="Forlite logo" />
         <div class="hero-copy">
           <h1>Lightweight disk forensics, local-first.</h1>
           <p class="lead">

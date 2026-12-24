@@ -80,8 +80,10 @@ export function parentOf(p: string): string {
   return i <= 0 ? "/" : p.slice(0, i);
 }
 
+export const UI_SCALE = 1.25;
+
 export function defaultPreviewWidth(): number {
-  const vw = typeof window === "undefined" ? 1280 : window.innerWidth;
+  const vw = (typeof window === "undefined" ? 1280 : window.innerWidth) / UI_SCALE;
   return Math.min(520, Math.max(340, Math.round(vw * 0.36)));
 }
 
@@ -158,9 +160,9 @@ export function flattenTree(roots: TreeNode[], collapsed: Set<number>): FlatRow[
   return out;
 }
 
-export function FolderIcon() {
+export function FolderIcon({ size = 15 }: { size?: number } = {}) {
   return (
-    <svg className="ico dir" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg className="ico dir" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M3 5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z" />
     </svg>
   );

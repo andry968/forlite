@@ -9,7 +9,7 @@ import {
   openExternalUrl,
   type UpdateNotice,
 } from "./desktop";
-import maskot from "./maskot.png";
+import { Logo } from "./Logo";
 import { type OpenMenu } from "./util";
 import { SHORTCUTS, SHORTCUT_GROUPS, SHORTCUT_PLATFORM_NOTE } from "./shortcuts";
 
@@ -242,10 +242,7 @@ export function HelpView({
         <div className="help-body" data-scope="help-about" onContextMenu={(e) => openMenu(e)}>
           <section className="help-card help-about-head">
             <div className="help-brand">
-              <img src={maskot} alt="" className="help-maskot" width={40} height={40} />
-              <span className="brand-mark" aria-hidden="true">◈</span> Forlite
-              <span className="brand-sep">·</span>
-              <span className="brand-ver">v{version || "unknown"}</span>
+              <Logo size={40} className="help-logo" alt="Forlite logo" />
             </div>
             <p>
               Forlite is a lightweight forensic tool for local investigations: open a case, index evidence
@@ -278,17 +275,6 @@ export function HelpView({
             </button>
           </section>
 
-          <section className="help-card">
-            <h3>Version</h3>
-            <div className="help-kv">
-              <span>Current version</span>
-              <b className="mono">v{version || "unknown"}</b>
-            </div>
-            <p className="muted small">
-              The version is reported by the local server via <code>/api/version</code> (from the server package
-              version). The brand bar shows the same value. See the Version sub-tab for update checks.
-            </p>
-          </section>
         </div>
       )}
 
@@ -446,10 +432,7 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
     <div className="help-body" data-scope="help-version" onContextMenu={(e) => openMenu(e)}>
       <section className="help-card help-about-head">
         <div className="help-brand">
-          <img src={maskot} alt="" className="help-maskot" width={56} height={56} />
-          <span className="brand-mark" aria-hidden="true">◈</span> Forlite
-          <span className="brand-sep">·</span>
-          <span className="brand-ver">v{currentVersion || "unknown"}</span>
+          <Logo size={56} className="help-logo" alt="Forlite logo" />
         </div>
         <div className="help-kv">
           <span>Current version</span>
@@ -478,11 +461,11 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
             </button>
           )}
         </div>
-        <p className="muted small">
-          {desktop
-            ? "Desktop app: AppImage builds self-update (signed, verified, then relaunch). .deb builds open the release page for a manual install."
-            : "Web mode: check for a newer release here; download and install the new build manually."}
-        </p>
+        {!desktop && (
+          <p className="muted small">
+            Web mode: check for a newer release here; download and install the new build manually.
+          </p>
+        )}
         {status && <div className="version-status">{status}</div>}
         {error && <div className="landing-error" role="alert">{error}</div>}
       </section>

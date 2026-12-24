@@ -40,6 +40,7 @@ import {
   KIND_DIR,
   type MenuItem,
   type OpenMenu,
+  UI_SCALE,
 } from "./util";
 
 const rowProps = (fn: () => void) => ({
@@ -371,8 +372,8 @@ function ClusterChart({
                         <g
                           key={`cell-${c.start}`}
                           className="cl-cell-g"
-                          onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
-                          onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                          onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX / UI_SCALE, y: e.clientY / UI_SCALE })}
+                          onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX / UI_SCALE, y: e.clientY / UI_SCALE })}
                           onClick={() => {
                             setTip(null);
                             onDrill(c.start, c.end);
@@ -2534,8 +2535,8 @@ export function OverviewView({
                       end: b.end,
                       allocated: b.allocated,
                       deleted: b.deleted,
-                      x: e.clientX,
-                      y: e.clientY,
+                      x: e.clientX / UI_SCALE,
+                      y: e.clientY / UI_SCALE,
                     });
                   const active =
                     tlTip != null &&
@@ -2560,8 +2561,8 @@ export function OverviewView({
                           end: b.end,
                           allocated: b.allocated,
                           deleted: b.deleted,
-                          x: r.left + r.width / 2,
-                          y: r.top,
+                          x: (r.left + r.width / 2) / UI_SCALE,
+                          y: r.top / UI_SCALE,
                         });
                       }}
                       onBlur={() => setTlTip(null)}
