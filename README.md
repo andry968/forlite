@@ -117,14 +117,14 @@ Install dependencies and the `.deb` package:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 librsvg2-2
-sudo apt install ./Forlite_0.1.0_amd64.deb
+sudo apt install ./Forlite_0.1.1_amd64.deb
 ```
 
 Or run the AppImage directly:
 
 ```bash
-chmod +x Forlite_0.1.0_amd64.AppImage
-./Forlite_0.1.0_amd64.AppImage
+chmod +x Forlite_0.1.1_amd64.AppImage
+./Forlite_0.1.1_amd64.AppImage
 ```
 
 The AppImage does **not** bundle WebKitGTK/GTK; those system libraries must already be installed
