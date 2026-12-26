@@ -40,8 +40,9 @@ import {
   KIND_DIR,
   type MenuItem,
   type OpenMenu,
-  UI_SCALE,
+  u,
 } from "./util";
+import { Dropdown } from "./Dropdown";
 
 const rowProps = (fn: () => void) => ({
   tabIndex: 0,
@@ -255,24 +256,24 @@ function ClusterChart({
     };
   }, [lanes.length > 0]);
 
-  const labelW = 220;
-  const plotL = 18;
-  const plotR = 24;
-  const axisH = 40;
+  const labelW = u(220);
+  const plotL = u(18);
+  const plotR = u(24);
+  const axisH = u(40);
   const bucket = data.lane_bucket_secs || 86400;
   const columns = Math.max(1, Math.floor((hi - lo) / bucket) + 1);
   const laneH =
     lanes.length > 0
-      ? Math.max(30, Math.min(46, Math.floor(((box.h || 420) - axisH) / lanes.length)))
-      : 30;
-  const barH = Math.max(12, laneH - 10);
-  const availPlot = Math.max(320, (box.w || 900) - labelW - 2 - plotL - plotR);
-  const plotW = Math.max(availPlot, columns * 28 + 4);
+      ? Math.max(u(30), Math.min(u(46), Math.floor(((box.h || u(420)) - axisH) / lanes.length)))
+      : u(30);
+  const barH = Math.max(u(12), laneH - u(10));
+  const availPlot = Math.max(u(320), (box.w || u(900)) - labelW - u(2) - plotL - plotR);
+  const plotW = Math.max(availPlot, columns * u(28) + u(4));
   const width = plotL + plotW + plotR;
   const height = lanes.length * laneH + axisH;
   const xOf = (t: number) => plotL + ((t - lo) / span) * plotW;
   const rawTicks = timeTicks(lo, hi);
-  const maxTicks = Math.max(3, Math.floor(plotW / 84));
+  const maxTicks = Math.max(3, Math.floor(plotW / u(84)));
   const tickStep = Math.max(1, Math.ceil(rawTicks.length / maxTicks));
   const ticks = rawTicks.filter((_, i) => i % tickStep === 0);
 
@@ -372,8 +373,8 @@ function ClusterChart({
                         <g
                           key={`cell-${c.start}`}
                           className="cl-cell-g"
-                          onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX / UI_SCALE, y: e.clientY / UI_SCALE })}
-                          onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX / UI_SCALE, y: e.clientY / UI_SCALE })}
+                          onMouseMove={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
+                          onMouseEnter={(e) => setTip({ lane: li, cell: ci, x: e.clientX, y: e.clientY })}
                           onClick={() => {
                             setTip(null);
                             onDrill(c.start, c.end);
@@ -419,7 +420,7 @@ function ClusterChart({
         </div>
       )}
       {tip && lanes[tip.lane]?.cells[tip.cell] && (
-        <div className="cluster-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
+        <div className="cluster-tip" style={{ left: tip.x + u(14), top: tip.y + u(14) }}>
           <div className="mono"><b>{lanes[tip.lane].label}</b></div>
           <div className="mono">
             {fmtTime(lanes[tip.lane].cells[tip.cell].start)} → {fmtTime(lanes[tip.lane].cells[tip.cell].end)}
@@ -1620,7 +1621,7 @@ export function ReportView({
     setBusy(true);
     setErr(null);
     try {
-      const r = await apiText(`/api/report?${paramsFor("json").toString()}`);
+      const r = await apiText(`/api/report?${paramsFor("json").toString()}`, { timeoutMs: 0 });
       setData(JSON.parse(r.text) as ReportData);
     } catch (e) {
       setErr(String(e).replace(/^Error:\s*/, ""));
@@ -1633,7 +1634,7 @@ export function ReportView({
     setDlBusy(true);
     setErr(null);
     try {
-      const r = await apiText(`/api/report?${paramsFor(fmt).toString()}`);
+      const r = await apiText(`/api/report?${paramsFor(fmt).toString()}`, { timeoutMs: 0 });
       const mime = fmt === "html" ? "text/html" : fmt === "json" ? "application/json" : "text/markdown";
       const blob = new Blob([r.text], { type: `${mime};charset=utf-8` });
       const url = URL.createObjectURL(blob);
@@ -1707,16 +1708,17 @@ export function ReportView({
         </button>
         <label className="chk" title="Download format">
           Format
-          <select
-            className="input mini-select"
+          <Dropdown
+            className="mini-dropdown"
             value={fmt}
-            aria-label="Download format"
-            onChange={(e) => setFmt(e.target.value as "md" | "html" | "json")}
-          >
-            <option value="md">Markdown</option>
-            <option value="html">HTML</option>
-            <option value="json">JSON</option>
-          </select>
+            ariaLabel="Download format"
+            options={[
+              { value: "md", label: "Markdown" },
+              { value: "html", label: "HTML" },
+              { value: "json", label: "JSON" },
+            ]}
+            onChange={(v) => setFmt(v as "md" | "html" | "json")}
+          />
         </label>
         <button className="btn" onClick={() => void download()} disabled={dlBusy}>
           {dlBusy ? "Downloading…" : "Download"}
@@ -2354,7 +2356,7 @@ export function OverviewView({
     timelineItems.push({ kind: "bucket", b, index });
   });
   const timelineCols = timelineItems
-    .map((it) => (it.kind === "gap" ? "minmax(18px, 0.55fr)" : "minmax(26px, 1fr)"))
+    .map((it) => (it.kind === "gap" ? "minmax(1.125rem, 0.55fr)" : "minmax(1.625rem, 1fr)"))
     .join(" ");
 
   if (data.sources === 0) {
@@ -2410,7 +2412,7 @@ export function OverviewView({
             aria-label="Choose overview source"
             title="Choose overview source"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg style={{ width: "1rem", height: "1rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
@@ -2535,8 +2537,8 @@ export function OverviewView({
                       end: b.end,
                       allocated: b.allocated,
                       deleted: b.deleted,
-                      x: e.clientX / UI_SCALE,
-                      y: e.clientY / UI_SCALE,
+                      x: e.clientX,
+                      y: e.clientY,
                     });
                   const active =
                     tlTip != null &&
@@ -2561,8 +2563,8 @@ export function OverviewView({
                           end: b.end,
                           allocated: b.allocated,
                           deleted: b.deleted,
-                          x: (r.left + r.width / 2) / UI_SCALE,
-                          y: r.top / UI_SCALE,
+                          x: r.left + r.width / 2,
+                          y: r.top,
                         });
                       }}
                       onBlur={() => setTlTip(null)}
@@ -2605,7 +2607,7 @@ export function OverviewView({
         )}
       </section>
       {tlTip && (
-        <div className="cluster-tip" style={{ left: tlTip.x + 14, top: tlTip.y + 14 }}>
+        <div className="cluster-tip" style={{ left: tlTip.x + u(14), top: tlTip.y + u(14) }}>
           <div className="mono"><b>Activity bucket</b></div>
           <div className="mono">
             {fmtTime(tlTip.start)} → {fmtTime(tlTip.end)}
@@ -2630,7 +2632,7 @@ export function OverviewView({
               title="Open full chart and explanation"
               disabled={exts.length === 0}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+              <svg style={{ width: "0.9375rem", height: "0.9375rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
                 <path d="M3 9h18M9 9v11" />
               </svg>
@@ -2664,7 +2666,7 @@ export function OverviewView({
               <div className="tl-scroll">
                 <div
                   className="pv-plot"
-                  style={{ gridTemplateColumns: `repeat(${data.per_volume.length}, minmax(84px, 1fr))` }}
+                  style={{ gridTemplateColumns: `repeat(${data.per_volume.length}, minmax(5.25rem, 1fr))` }}
                   role="img"
                   aria-label="Per-volume file histogram"
                 >
@@ -2961,8 +2963,8 @@ export function ArtifactsView({
   const load = async (k: "email" | "web") => {
     setBusy(true);
     try {
-      if (k === "email") setEmail(await api<EmailScan>("/api/artifacts/email"));
-      else setWeb(await api<WebScan>("/api/artifacts/web"));
+      if (k === "email") setEmail(await api<EmailScan>("/api/artifacts/email", { timeoutMs: 0 }));
+      else setWeb(await api<WebScan>("/api/artifacts/web", { timeoutMs: 0 }));
     } catch (e) {
       onError(String(e).replace(/^Error:\s*/, ""));
     } finally {
@@ -3310,19 +3312,19 @@ export function ArtifactsView({
             />
             <label className="chk">
               Source
-              <select
-                className="input mini-select"
-                value={delSource ?? ""}
-                aria-label="Filter deleted files by source"
-                onChange={(e) => setDelSource(e.target.value ? Number(e.target.value) : null)}
-              >
-                <option value="">All sources</option>
-                {sources.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    #{s.id} {s.path.split("/").pop() || s.path}
-                  </option>
-                ))}
-              </select>
+              <Dropdown
+                className="mini-dropdown"
+                value={delSource == null ? "" : String(delSource)}
+                ariaLabel="Filter deleted files by source"
+                options={[
+                  { value: "", label: "All sources" },
+                  ...sources.map((s) => ({
+                    value: String(s.id),
+                    label: `#${s.id} ${s.path.split("/").pop() || s.path}`,
+                  })),
+                ]}
+                onChange={(v) => setDelSource(v ? Number(v) : null)}
+              />
             </label>
             <span className="muted small">
               {delLoading

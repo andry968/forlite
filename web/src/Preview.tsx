@@ -24,13 +24,14 @@ import {
   KIND_DIR,
   modeString,
   type OpenMenu,
-  UI_SCALE,
+  u,
 } from "./util";
+import { Dropdown } from "./Dropdown";
 
 type Tab = "text" | "hex" | "metadata" | "strings" | "image" | "archive" | "document" | "email";
 
-const META_MIN = 72;
-const META_BODY_MIN = 140;
+const META_MIN = u(72);
+const META_BODY_MIN = u(140);
 const META_KEY = "forlite.metaHeight";
 
 export function Preview({
@@ -262,7 +263,7 @@ export function Preview({
     const startY = e.clientY;
     const startH = metaHeight ?? e.currentTarget.previousElementSibling?.clientHeight ?? 160;
     const move = (ev: PointerEvent) => {
-      setMetaHeight(clampMeta(startH + (ev.clientY - startY) / UI_SCALE));
+      setMetaHeight(clampMeta(startH + (ev.clientY - startY)));
     };
     const up = () => {
       document.body.classList.remove("resizing-row");
@@ -542,14 +543,14 @@ export function Preview({
                 title={hashesHidden ? "Show hashes" : "Hide hashes"}
               >
                 {hashesHidden ? (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <svg style={{ width: "0.8125rem", height: "0.8125rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
                     <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
                     <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
                     <path d="M1 1l22 22" />
                   </svg>
                 ) : (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <svg style={{ width: "0.8125rem", height: "0.8125rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
@@ -729,15 +730,17 @@ export function Preview({
             <div className="viewer-toolbar">
               <label className="chk">
                 Min length
-                <select
-                  className="input mini-select"
-                  value={strMin}
-                  onChange={(e) => setStrMin(Number(e.target.value))}
-                >
-                  <option value={4}>4</option>
-                  <option value={6}>6</option>
-                  <option value={8}>8</option>
-                </select>
+                <Dropdown
+                  className="mini-dropdown"
+                  ariaLabel="Minimum string length"
+                  value={String(strMin)}
+                  options={[
+                    { value: "4", label: "4" },
+                    { value: "6", label: "6" },
+                    { value: "8", label: "8" },
+                  ]}
+                  onChange={(v) => setStrMin(Number(v))}
+                />
               </label>
               <input
                 className="input"

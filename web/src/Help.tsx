@@ -5,6 +5,7 @@ import {
   REPO_URL,
   checkUpdateForUi,
   installAndRelaunch,
+  installDebUpdate,
   isTauri,
   openExternalUrl,
   type UpdateNotice,
@@ -403,6 +404,22 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
     if (!n || installing) return;
     setError(null);
     const upd = updateRef.current;
+    if (n.mode === "deb") {
+      if (!n.debUrl || !n.debSignature) {
+        setError("This release does not include a signed .deb update. Open the release page to install it manually.");
+        return;
+      }
+      setInstalling(true);
+      setStatus("Downloading update…");
+      try {
+        await installDebUpdate(n.debUrl, n.debSignature, n.version, (text) => setStatus(text));
+      } catch (e) {
+        setInstalling(false);
+        setStatus("");
+        setError(`Update failed: ${String(e)}`);
+      }
+      return;
+    }
     if (n.mode !== "appimage" || !upd) {
       const target = n.releaseUrl;
       try {
@@ -413,7 +430,9 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
       setStatus(
         n.mode === "web"
           ? "Web mode does not self-update. The release page was opened; download the new build and restart."
-          : "The .deb package does not self-update. The release page was opened; install the new .deb to upgrade."
+          : n.mode === "dev"
+            ? "This build is not an installed .deb, so it cannot self-update. The release page was opened."
+            : "The .deb package does not self-update. The release page was opened; install the new .deb to upgrade."
       );
       return;
     }
@@ -477,7 +496,9 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
           <p className="muted small">
             {notice.mode === "appimage"
               ? "Update now downloads the new AppImage, verifies its signature, installs it, and relaunches Forlite."
-              : "Open the release page to download the new package and install it manually."}
+              : notice.mode === "deb"
+                ? "Update now downloads the new .deb, verifies its signature, asks for administrator permission (pkexec), installs it with apt-get, and restarts Forlite."
+                : "Open the release page to download the new package and install it manually."}
           </p>
         </section>
       )}

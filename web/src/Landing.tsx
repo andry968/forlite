@@ -2,7 +2,24 @@ import { useCallback, useEffect, useState } from "react";
 import { api, token, type CaseInfo, type CaseList } from "./api";
 import { BrowseDialog } from "./BrowseDialog";
 import { Logo } from "./Logo";
-import { FolderIcon, fmtDate, ProgressBar } from "./util";
+import { fmtDate, ProgressBar } from "./util";
+
+// Monochrome landing icons: white fill with a graphite outline.
+function PlusChoiceIcon() {
+  return (
+    <svg className="choice-svg" viewBox="0 0 24 24" fill="#fff" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function FolderChoiceIcon() {
+  return (
+    <svg className="choice-svg" viewBox="0 0 24 24" fill="#fff" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+    </svg>
+  );
+}
 
 type View = "home" | "new" | "open";
 
@@ -134,7 +151,6 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
           <div key={c.id} className="case-card">
             <div className="case-card-main">
               <div className="case-card-title">
-                <FolderIcon />
                 <span title={c.title}>{c.title}</span>
                 {list.active === c.id && <span className="btag">open</span>}
               </div>
@@ -186,14 +202,14 @@ export function Landing({ onEnter }: { onEnter: () => void }) {
             </p>
             <div className="landing-choices">
               <button className="landing-choice" onClick={() => setView("new")}>
-                <div className="choice-icon plus" aria-hidden="true">+</div>
+                <div className="choice-icon" aria-hidden="true"><PlusChoiceIcon /></div>
                 <div className="choice-copy">
                   <div className="choice-title">New Case</div>
                   <div className="choice-desc muted">Name the case, pick an evidence image, and start indexing immediately.</div>
                 </div>
               </button>
               <button className="landing-choice" onClick={() => setView("open")}>
-                <div className="choice-icon folder" aria-hidden="true"><FolderIcon size={40} /></div>
+                <div className="choice-icon" aria-hidden="true"><FolderChoiceIcon /></div>
                 <div className="choice-copy">
                   <div className="choice-title">Open Case</div>
                   <div className="choice-desc muted">

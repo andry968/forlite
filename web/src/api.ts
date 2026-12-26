@@ -717,14 +717,54 @@ export function rawUrl(volumeId: number, path: string, opts?: { download?: boole
   return `/api/raw?${p.toString()}`;
 }
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      "x-forlite-token": token,
-      ...(init?.headers ?? {}),
-    },
+export type ApiInit = RequestInit & {
+  /** Request timeout in ms (default 15000 for GET, none for other methods). 0 disables. */
+  timeoutMs?: number;
+};
+
+export const API_TIMEOUT_MS = 15000;
+
+// Fetch with an optional timeout/AbortController so light requests never stall
+// the UI forever. Long operations (POST indexing/export/carve, explicit
+// timeoutMs: 0) are never aborted.
+async function fetchTimed(path: string, init: ApiInit | undefined, headers: HeadersInit): Promise<Response> {
+  const { timeoutMs: optTimeout, signal: userSignal, ...rest } = init ?? {};
+  const method = (rest.method ?? "GET").toUpperCase();
+  const timeoutMs = optTimeout ?? (method === "GET" ? API_TIMEOUT_MS : 0);
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onUserAbort = () => ctrl.abort();
+  if (userSignal) {
+    if (userSignal.aborted) ctrl.abort();
+    else userSignal.addEventListener("abort", onUserAbort, { once: true });
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
+  }
+  try {
+    return await fetch(path, {
+      ...rest,
+      signal: ctrl.signal,
+      headers,
+    });
+  } catch (e) {
+    if (timedOut) throw new Error("Request timed out. The server did not respond in time.");
+    throw e;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    userSignal?.removeEventListener("abort", onUserAbort);
+  }
+}
+
+export async function api<T>(path: string, init?: ApiInit): Promise<T> {
+  const res = await fetchTimed(path, init, {
+    "content-type": "application/json",
+    "x-forlite-token": token,
+    ...(init?.headers ?? {}),
   });
   if (!res.ok) {
     let msg = res.statusText;
@@ -744,13 +784,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function apiText(path: string, init?: RequestInit): Promise<{ text: string; contentType: string }> {
-  const res = await fetch(path, {
-    ...init,
-    headers: {
-      "x-forlite-token": token,
-      ...(init?.headers ?? {}),
-    },
+export async function apiText(path: string, init?: ApiInit): Promise<{ text: string; contentType: string }> {
+  const res = await fetchTimed(path, init, {
+    "x-forlite-token": token,
+    ...(init?.headers ?? {}),
   });
   if (!res.ok) {
     let msg = res.statusText;

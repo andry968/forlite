@@ -117,14 +117,14 @@ Install dependencies and the `.deb` package:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 librsvg2-2
-sudo apt install ./Forlite_0.1.1_amd64.deb
+sudo apt install ./Forlite_0.1.2_amd64.deb
 ```
 
 Or run the AppImage directly:
 
 ```bash
-chmod +x Forlite_0.1.1_amd64.AppImage
-./Forlite_0.1.1_amd64.AppImage
+chmod +x Forlite_0.1.2_amd64.AppImage
+./Forlite_0.1.2_amd64.AppImage
 ```
 
 The AppImage does **not** bundle WebKitGTK/GTK; those system libraries must already be installed
@@ -141,7 +141,9 @@ startup, and a new version shows a warning in the sidebar footer.
 
 - **AppImage**: self-update is built in. Forlite downloads the new AppImage, verifies its signature,
   installs it, and relaunches.
-- **`.deb`**: does not self-update. The Update button opens the release page for a manual install.
+- **`.deb`**: self-updates. Forlite downloads the new `.deb`, verifies its minisign signature,
+  asks for administrator permission (`pkexec`), installs it with `apt-get`, and restarts the app.
+  Builds that are not an installed `.deb` open the release page instead.
 - **Web mode**: checks through the local server (`/api/update-check`, avoiding browser CORS) and
   links to the release page for a manual download.
 

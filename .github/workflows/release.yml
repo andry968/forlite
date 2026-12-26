@@ -64,6 +64,9 @@ jobs:
 
       - name: Prepare release assets and latest.json
         id: assets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -74,9 +77,15 @@ jobs:
           test -n "$DEB"
           SIG="${APPIMAGE}.sig"
           test -f "$SIG"
+          # Sign the .deb with the same updater minisign key for `.deb` auto-update.
+          (cd desktop && npx tauri signer sign --app-version "$VERSION" "../${DEB}")
+          DEB_SIG="${DEB}.sig"
+          test -f "$DEB_SIG"
           APPIMAGE_NAME=$(basename "$APPIMAGE")
           DEB_NAME=$(basename "$DEB")
           URL="https://github.com/andry968/forlite/releases/download/${TAG}/${APPIMAGE_NAME}"
+          DEB_URL="https://github.com/andry968/forlite/releases/download/${TAG}/${DEB_NAME}"
+          DEB_SIG_B64=$(base64 -w0 "$DEB_SIG")
           mkdir -p dist-release
           cp "$APPIMAGE" "$DEB" dist-release/
           find desktop/src-tauri/target/release/bundle -maxdepth 3 -name '*.sig' -exec cp {} dist-release/ \;
@@ -86,7 +95,9 @@ jobs:
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg signature "$(cat "$SIG")" \
             --arg url "$URL" \
-            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"linux-x86_64": {signature: $signature, url: $url}}}' \
+            --arg deb_signature "$DEB_SIG_B64" \
+            --arg deb_url "$DEB_URL" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"linux-x86_64": {signature: $signature, url: $url}}, deb: {signature: $deb_signature, url: $deb_url}}' \
             > dist-release/latest.json
           cp dist-release/latest.json latest.json
           {

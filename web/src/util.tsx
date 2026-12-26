@@ -80,11 +80,14 @@ export function parentOf(p: string): string {
   return i <= 0 ? "/" : p.slice(0, i);
 }
 
-export const UI_SCALE = 1.25;
+// M15.1: UI scale 110% is applied by layout CSS (html font-size 110% + rem).
+// JS layout constants use base 100% numbers scaled with u().
+export const UI = 1.1;
+export const u = (n: number): number => n * UI;
 
 export function defaultPreviewWidth(): number {
-  const vw = (typeof window === "undefined" ? 1280 : window.innerWidth) / UI_SCALE;
-  return Math.min(520, Math.max(340, Math.round(vw * 0.36)));
+  const vw = typeof window === "undefined" ? 1280 : window.innerWidth;
+  return Math.min(u(520), Math.max(u(340), Math.round(vw * 0.36)));
 }
 
 export type TreeNode = {
@@ -161,8 +164,9 @@ export function flattenTree(roots: TreeNode[], collapsed: Set<number>): FlatRow[
 }
 
 export function FolderIcon({ size = 15 }: { size?: number } = {}) {
+  const dim = `${size / 16}rem`;
   return (
-    <svg className="ico dir" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg className="ico dir" style={{ width: dim, height: dim }} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M3 5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z" />
     </svg>
   );
@@ -172,8 +176,7 @@ export function FileIcon() {
   return (
     <svg
       className="ico file"
-      width="15"
-      height="15"
+      style={{ width: "0.9375rem", height: "0.9375rem" }}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -190,7 +193,7 @@ export function FileIcon() {
 
 export function ChevronIcon() {
   return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+    <svg style={{ width: "0.75rem", height: "0.75rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <path d="M9 6l6 6-6 6" />
     </svg>
   );
@@ -198,7 +201,7 @@ export function ChevronIcon() {
 
 export function PanelIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+    <svg style={{ width: "0.9375rem", height: "0.9375rem" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M9 4v16" />
     </svg>

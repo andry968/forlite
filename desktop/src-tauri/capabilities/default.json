@@ -11,6 +11,7 @@
     "process:allow-restart",
     "process:allow-exit",
     "allow-install-mode",
-    "allow-open-url"
+    "allow-open-url",
+    "allow-install-deb-update"
   ]
 }

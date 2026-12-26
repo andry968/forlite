@@ -100,6 +100,9 @@ struct App {
     active: Arc<Mutex<Option<ActiveCase>>>,
     token: Arc<String>,
     events: broadcast::Sender<String>,
+    /// Set to true on graceful shutdown so long-lived SSE streams end and do
+    /// not hold the axum graceful shutdown open.
+    shutdown: tokio::sync::watch::Sender<bool>,
     port: u16,
     state_file: PathBuf,
 }
@@ -343,12 +346,19 @@ fn build_router(state: App) -> Router {
         .with_state(state)
 }
 
-async fn shutdown_signal(watch_stdin: bool, parent_pid: Option<u32>) {
+async fn shutdown_signal(
+    watch_stdin: bool,
+    parent_pid: Option<u32>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+) {
     let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
     let tx = Arc::new(Mutex::new(Some(tx)));
+    let signal_watch = shutdown.clone();
     let trigger = {
         let tx = tx.clone();
         move || {
+            // Notify SSE streams first so graceful shutdown can finish quickly.
+            let _ = shutdown.send(true);
             if let Some(s) = tx.lock().unwrap().take() {
                 let _ = s.send(());
             }
@@ -400,6 +410,8 @@ async fn shutdown_signal(watch_stdin: bool, parent_pid: Option<u32>) {
         _ = term => {}
         _ = &mut rx => {}
     }
+    // Also notify SSE streams on ctrl-c/SIGTERM so graceful shutdown completes.
+    let _ = signal_watch.send(true);
 }
 
 #[tokio::main]
@@ -407,6 +419,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let token = args.token.clone().unwrap_or_else(random_token);
     let (events, _) = broadcast::channel::<String>(64);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let cases_dir = args
         .cases_dir
         .clone()
@@ -452,6 +465,7 @@ async fn main() -> anyhow::Result<()> {
         active: Arc::new(Mutex::new(active)),
         token: Arc::new(token.clone()),
         events,
+        shutdown: shutdown_tx.clone(),
         port,
         state_file: state_file.clone(),
     };
@@ -470,9 +484,32 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
     }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(args.watch_stdin, args.parent_pid))
-        .await?;
+    let serve = std::future::IntoFuture::into_future(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal(
+                args.watch_stdin,
+                args.parent_pid,
+                shutdown_tx,
+            )),
+    );
+    tokio::pin!(serve);
+    // Only bound the graceful drain AFTER shutdown is triggered; the server
+    // itself must stay alive indefinitely while waiting for that trigger.
+    let drain_deadline = async {
+        while !*shutdown_rx.borrow() {
+            if shutdown_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    };
+    tokio::select! {
+        res = &mut serve => match res {
+            Ok(()) => {}
+            Err(e) => eprintln!("server error: {e}"),
+        },
+        _ = drain_deadline => eprintln!("warning: graceful shutdown timed out"),
+    }
     mcp_api::remove_active_state_if_owner(&state_file, std::process::id(), port, &token);
     Ok(())
 }
@@ -910,9 +947,17 @@ async fn api_events(
     State(st): State<App>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.events.subscribe();
+    let mut shutdown = st.shutdown.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
         Ok(text) => Some(Ok(Event::default().event("change").data(text))),
         Err(_) => None,
+    });
+    let stream = futures_util::StreamExt::take_until(stream, async move {
+        while !*shutdown.borrow() {
+            if shutdown.changed().await.is_err() {
+                break;
+            }
+        }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -1227,26 +1272,43 @@ fn load_node(case: &ActiveCase, volume_id: i64, path: &str) -> anyhow::Result<(N
     Ok((node, src, vol))
 }
 
-fn read_node_bytes(
-    case: &ActiveCase,
-    volume_id: i64,
-    path: &str,
-    max: usize,
-) -> anyhow::Result<(Vec<u8>, NodeRec, forcore::db::SourceRec, forcore::db::VolumeRec)> {
+/// Clone the node/source/volume metadata and in-memory key under the case
+/// lock, so the heavy source-file I/O can run without blocking other API calls.
+struct NodeIo {
+    node: NodeRec,
+    src: forcore::db::SourceRec,
+    vol: forcore::db::VolumeRec,
+    key: Option<Arc<CryptCtx>>,
+}
+
+fn prepare_node(case: &ActiveCase, volume_id: i64, path: &str) -> anyhow::Result<NodeIo> {
     let (node, src, vol) = load_node(case, volume_id, path)?;
-    if node.kind == forcore::db::KIND_DIR {
-        anyhow::bail!("path is a directory");
-    }
     let key = case.keys.get(&volume_id).cloned();
-    let bytes = ops::read_node_head_key(&src, &vol, &node, max, key.as_ref())?;
-    Ok((bytes, node, src, vol))
+    Ok(NodeIo {
+        node,
+        src,
+        vol,
+        key,
+    })
+}
+
+async fn blocking_io<T, F>(f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiErr(e.into()))?
+        .map_err(ApiErr)
 }
 
 async fn api_content(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+    let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
+    let (node, src_rec, vol_rec, key, tags) = run_case(&st, move |case| -> anyhow::Result<_> {
         let (node, src_rec, vol_rec) = load_node(case, q.volume_id, &q.path)?;
         let tags: Vec<Value> = case
             .db
@@ -1255,56 +1317,42 @@ async fn api_content(
             .map(tag_json)
             .collect();
         let key = case.keys.get(&q.volume_id).cloned();
-        let limit = q.limit.unwrap_or(256 * 1024).min(1024 * 1024);
-        let bytes = if node.kind == forcore::db::KIND_DIR {
-            Vec::new()
-        } else {
-            ops::read_node_head_key(&src_rec, &vol_rec, &node, limit, key.as_ref())?
-        };
-        let total = node.size.max(0) as usize;
-        let truncated = total > bytes.len();
-        let textual = node.kind == forcore::db::KIND_DIR || looks_text(&bytes);
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        Ok(json!({
-            "node": node_json(&node),
-            "tags": tags,
-            "preview": if textual { "text" } else { "hex" },
-            "bytes_returned": bytes.len(),
-            "truncated": truncated,
-            "data_base64": data,
-        }))
+        Ok((node, src_rec, vol_rec, key, tags))
     })
     .await?;
-    Ok(Json(v))
+    let node_for_io = node.clone();
+    let bytes = blocking_io(move || {
+        if node_for_io.kind == forcore::db::KIND_DIR {
+            Ok(Vec::new())
+        } else {
+            ops::read_node_head_key(&src_rec, &vol_rec, &node_for_io, limit, key.as_ref())
+        }
+    })
+    .await?;
+    let total = node.size.max(0) as usize;
+    let truncated = total > bytes.len();
+    let textual = node.kind == forcore::db::KIND_DIR || looks_text(&bytes);
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Json(json!({
+        "node": node_json(&node),
+        "tags": tags,
+        "preview": if textual { "text" } else { "hex" },
+        "bytes_returned": bytes.len(),
+        "truncated": truncated,
+        "data_base64": data,
+    })))
 }
 
 async fn api_fileinfo(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        let mut mismatch: Option<String> = None;
-        let mut encrypted: Option<String> = None;
-        let (file_type, mime, category, viewer) = if node.kind == forcore::db::KIND_DIR {
-            (
-                "Directory".to_string(),
-                "inode/directory".to_string(),
-                "directory".to_string(),
-                None,
-            )
-        } else {
-            let key = case.keys.get(&q.volume_id).cloned();
-            let head = ops::read_node_head_key(&src, &vol, &node, 64 * 1024, key.as_ref())
-                .unwrap_or_default();
-            let ti = inspect::detect_type(&node.name, &head);
-            mismatch = forensics::mismatch(&node.name, &ti);
-            encrypted = forensics::detect_encryption(&node.name, &head);
-            (ti.file_type, ti.mime, ti.category, ti.viewer)
-        };
+    let (io, notes, hash, source_id) = run_case(&st, move |case| -> anyhow::Result<_> {
+        let io = prepare_node(case, q.volume_id, &q.path)?;
+        let source_id = io.src.id;
         let notes: Vec<Value> = case
             .db
-            .notes_for_node(node.id)?
+            .notes_for_node(io.node.id)?
             .into_iter()
             .map(|n| {
                 json!({
@@ -1316,9 +1364,9 @@ async fn api_fileinfo(
                 })
             })
             .collect();
-        let cached = case.db.get_hash_cache(node.id)?;
+        let cached = case.db.get_hash_cache(io.node.id)?;
         let hash = cached
-            .filter(|h| h.size == node.size && !h.sha1.is_empty())
+            .filter(|h| h.size == io.node.size && !h.sha1.is_empty())
             .map(|h| {
                 json!({
                     "sha256": h.sha256,
@@ -1328,74 +1376,132 @@ async fn api_fileinfo(
                     "computed_at": h.computed_at,
                 })
             });
-        Ok(json!({
-            "node": node_json(&node),
-            "volume_id": vol.id,
-            "source_id": src.id,
-            "file_type": file_type,
-            "mime": mime,
-            "category": category,
-            "viewer": viewer,
-            "mismatch": mismatch,
-            "encrypted": encrypted,
-            "notes": notes,
-            "hash": hash,
-        }))
+        Ok((io, notes, hash, source_id))
     })
     .await?;
-    Ok(Json(v))
+    let is_dir = io.node.kind == forcore::db::KIND_DIR;
+    let node_name = io.node.name.clone();
+    let node = io.node.clone();
+    let vol_id = io.vol.id;
+    let (mismatch, encrypted, file_type, mime, category, viewer) = if is_dir {
+        (
+            None,
+            None,
+            "Directory".to_string(),
+            "inode/directory".to_string(),
+            "directory".to_string(),
+            None,
+        )
+    } else {
+        let (head, name) = blocking_io(move || {
+            let head = ops::read_node_head_key(&io.src, &io.vol, &io.node, 64 * 1024, io.key.as_ref())
+                .unwrap_or_default();
+            Ok((head, node_name))
+        })
+        .await?;
+        let ti = inspect::detect_type(&name, &head);
+        let mismatch = forensics::mismatch(&name, &ti);
+        let encrypted = forensics::detect_encryption(&name, &head);
+        (mismatch, encrypted, ti.file_type, ti.mime, ti.category, ti.viewer)
+    };
+    Ok(Json(json!({
+        "node": node_json(&node),
+        "volume_id": vol_id,
+        "source_id": source_id,
+        "file_type": file_type,
+        "mime": mime,
+        "category": category,
+        "viewer": viewer,
+        "mismatch": mismatch,
+        "encrypted": encrypted,
+        "notes": notes,
+        "hash": hash,
+    })))
 }
 
 async fn api_hash(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        if node.kind == forcore::db::KIND_DIR {
+    let prep = run_case(&st, move |case| -> anyhow::Result<(Option<Value>, Option<NodeIo>)> {
+        let io = prepare_node(case, q.volume_id, &q.path)?;
+        if io.node.kind == forcore::db::KIND_DIR {
             anyhow::bail!("cannot hash a directory");
         }
-        if let Some(h) = case.db.get_hash_cache(node.id)? {
-            if h.size == node.size && !h.sha1.is_empty() {
-                return Ok(json!({
+        if let Some(h) = case.db.get_hash_cache(io.node.id)? {
+            if h.size == io.node.size && !h.sha1.is_empty() {
+                return Ok((Some(json!({
                     "sha256": h.sha256,
                     "sha1": h.sha1,
                     "md5": h.md5,
                     "size": h.size,
                     "computed_at": h.computed_at,
                     "cached": true,
-                }));
+                })), None));
             }
         }
-        let img = forcore::image::Image::open(&src.path)
-            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
-        let key = case.keys.get(&vol.id).cloned();
-        let view = ops::open_view_with_key(&img, &vol, key.as_ref())?;
-        let (sha256, sha1, md5) = inspect::hash_view(&view, node.size.max(0) as u64)?;
-        case.db
-            .put_hash_cache(node.id, node.size, &sha256, &sha1, &md5)?;
-        Ok(json!({
-            "sha256": sha256,
-            "sha1": sha1,
-            "md5": md5,
-            "size": node.size,
-            "computed_at": forcore::db::now_secs(),
-            "cached": false,
-        }))
+        Ok((None, Some(io)))
     })
     .await?;
-    Ok(Json(v))
+    let (cached, io) = prep;
+    if let Some(v) = cached {
+        return Ok(Json(v));
+    }
+    let io = io.expect("node io");
+    let node = io.node.clone();
+    let (sha256, sha1, md5) = blocking_io(move || {
+        let img = forcore::image::Image::open(&io.src.path)
+            .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
+        let view = ops::open_view_with_key(&img, &io.vol, io.key.as_ref())?;
+        inspect::hash_view(&view, io.node.size.max(0) as u64)
+    })
+    .await?;
+    let computed_at = forcore::db::now_secs();
+    let (node_id, size, sha256_c, sha1_c, md5_c) = (
+        node.id,
+        node.size,
+        sha256.clone(),
+        sha1.clone(),
+        md5.clone(),
+    );
+    let _ = run_case(&st, move |case| -> anyhow::Result<Value> {
+        case.db
+            .put_hash_cache(node_id, size, &sha256_c, &sha1_c, &md5_c)?;
+        Ok(Value::Null)
+    })
+    .await?;
+    Ok(Json(json!({
+        "sha256": sha256,
+        "sha1": sha1,
+        "md5": md5,
+        "size": node.size,
+        "computed_at": computed_at,
+        "cached": false,
+    })))
 }
 
 async fn api_metadata(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, 16 * 1024 * 1024)?;
-        let rep = inspect::parse_metadata(&node.name, &bytes);
+    let io = run_case(&st, move |case| {
+        prepare_node(case, q.volume_id, &q.path)
+    })
+    .await?;
+    let v = blocking_io(move || {
+        if io.node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("path is a directory");
+        }
+        let bytes = ops::read_node_head_key(
+            &io.src,
+            &io.vol,
+            &io.node,
+            16 * 1024 * 1024,
+            io.key.as_ref(),
+        )?;
+        let rep = inspect::parse_metadata(&io.node.name, &bytes);
         let mut j = serde_json::to_value(&rep)?;
-        j["file_type"] = json!(inspect::detect_type(&node.name, &bytes).file_type);
+        j["file_type"] = json!(inspect::detect_type(&io.node.name, &bytes).file_type);
         Ok(j)
     })
     .await?;
@@ -1415,15 +1521,17 @@ async fn api_strings(
     State(st): State<App>,
     Query(q): Query<StringsQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        if node.kind == forcore::db::KIND_DIR {
+    let io = run_case(&st, move |case| {
+        prepare_node(case, q.volume_id, &q.path)
+    })
+    .await?;
+    let v = blocking_io(move || {
+        if io.node.kind == forcore::db::KIND_DIR {
             anyhow::bail!("path is a directory");
         }
         let max_bytes = q.max_bytes.unwrap_or(8 * 1024 * 1024).min(32 * 1024 * 1024);
-        let want = (node.size.max(0) as usize).min(max_bytes);
-        let key = case.keys.get(&q.volume_id).cloned();
-        let bytes = ops::read_node_head_key(&src, &vol, &node, want, key.as_ref())?;
+        let want = (io.node.size.max(0) as usize).min(max_bytes);
+        let bytes = ops::read_node_head_key(&io.src, &io.vol, &io.node, want, io.key.as_ref())?;
         let res = inspect::extract_strings(
             &bytes,
             q.min.unwrap_or(4),
@@ -1431,7 +1539,7 @@ async fn api_strings(
             max_bytes,
         );
         let mut j = serde_json::to_value(&res)?;
-        j["file_size"] = json!(node.size);
+        j["file_size"] = json!(io.node.size);
         j["bytes_read"] = json!(bytes.len());
         Ok(j)
     })
@@ -1460,19 +1568,23 @@ async fn api_raw(
     headers: HeaderMap,
 ) -> Result<Response, ApiErr> {
     let want_download = q.download.unwrap_or(false);
-    let v = run_case(&st, move |case| -> anyhow::Result<(Vec<u8>, String, String)> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        if node.kind == forcore::db::KIND_DIR {
+    let io = run_case(&st, move |case| -> anyhow::Result<NodeIo> {
+        let io = prepare_node(case, q.volume_id, &q.path)?;
+        if io.node.kind == forcore::db::KIND_DIR {
             anyhow::bail!("path is a directory");
         }
         let cap = 64 * 1024 * 1024;
-        if node.size > cap as i64 {
-            anyhow::bail!("file is too large to stream in the preview ({})", node.size);
+        if io.node.size > cap as i64 {
+            anyhow::bail!("file is too large to stream in the preview ({})", io.node.size);
         }
-        let key = case.keys.get(&q.volume_id).cloned();
-        let bytes = ops::read_node_head_key(&src, &vol, &node, cap, key.as_ref())?;
-        let ti = inspect::detect_type(&node.name, &bytes[..bytes.len().min(64 * 1024)]);
-        Ok((bytes, ti.mime.clone(), node.name.clone()))
+        Ok(io)
+    })
+    .await?;
+    let v = blocking_io(move || {
+        let cap = 64 * 1024 * 1024;
+        let bytes = ops::read_node_head_key(&io.src, &io.vol, &io.node, cap, io.key.as_ref())?;
+        let ti = inspect::detect_type(&io.node.name, &bytes[..bytes.len().min(64 * 1024)]);
+        Ok((bytes, ti.mime.clone(), io.node.name.clone()))
     })
     .await?;
     let (bytes, mime, name) = v;
@@ -1535,12 +1647,15 @@ async fn api_rawslice(
     State(st): State<App>,
     Query(q): Query<RawSliceQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
+    let path = run_case(&st, move |case| -> anyhow::Result<String> {
         let src = case
             .db
             .source_by_id(q.source_id)?
             .ok_or_else(|| anyhow::anyhow!("source not found"))?;
-        let path = src.work().to_string();
+        Ok(src.work().to_string())
+    })
+    .await?;
+    let v = blocking_io(move || {
         let len = q.len.unwrap_or(256).min(4096);
         let mut f = std::fs::File::open(&path)
             .map_err(|e| anyhow::anyhow!("cannot open source `{path}`: {e}"))?;
@@ -1573,24 +1688,27 @@ async fn api_archive(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        if node.size > archive::MAX_ARCHIVE_BYTES as i64 {
+    let io = run_case(&st, move |case| -> anyhow::Result<NodeIo> {
+        let io = prepare_node(case, q.volume_id, &q.path)?;
+        if io.node.size > archive::MAX_ARCHIVE_BYTES as i64 {
             anyhow::bail!(
                 "archive is too large to view ({} bytes, limit {})",
-                node.size,
+                io.node.size,
                 archive::MAX_ARCHIVE_BYTES
             );
         }
-        let key = case.keys.get(&q.volume_id).cloned();
+        Ok(io)
+    })
+    .await?;
+    let v = blocking_io(move || {
         let data = ops::read_node_head_key(
-            &src,
-            &vol,
-            &node,
+            &io.src,
+            &io.vol,
+            &io.node,
             archive::MAX_ARCHIVE_BYTES,
-            key.as_ref(),
+            io.key.as_ref(),
         )?;
-        let a = archive::open_archive(&node.name, &data)?;
+        let a = archive::open_archive(&io.node.name, &data)?;
         Ok(json!({
             "format": a.format,
             "entries": a.entries,
@@ -1617,20 +1735,23 @@ async fn api_archive_entry(
     State(st): State<App>,
     Query(q): Query<ArchiveEntryQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (node, src, vol) = load_node(case, q.volume_id, &q.path)?;
-        if node.size > archive::MAX_ARCHIVE_BYTES as i64 {
+    let io = run_case(&st, move |case| -> anyhow::Result<NodeIo> {
+        let io = prepare_node(case, q.volume_id, &q.path)?;
+        if io.node.size > archive::MAX_ARCHIVE_BYTES as i64 {
             anyhow::bail!("archive is too large to view");
         }
-        let key = case.keys.get(&q.volume_id).cloned();
+        Ok(io)
+    })
+    .await?;
+    let v = blocking_io(move || {
         let data = ops::read_node_head_key(
-            &src,
-            &vol,
-            &node,
+            &io.src,
+            &io.vol,
+            &io.node,
             archive::MAX_ARCHIVE_BYTES,
-            key.as_ref(),
+            io.key.as_ref(),
         )?;
-        let a = archive::open_archive(&node.name, &data)?;
+        let a = archive::open_archive(&io.node.name, &data)?;
         let idx = match (q.index, &q.name) {
             (Some(i), _) => i,
             (None, Some(n)) => a
@@ -1676,9 +1797,22 @@ async fn api_document(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, 64 * 1024 * 1024)?;
-        let doc = document::parse_document(&node.name, &bytes);
+    let io = run_case(&st, move |case| {
+        prepare_node(case, q.volume_id, &q.path)
+    })
+    .await?;
+    let v = blocking_io(move || {
+        if io.node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("path is a directory");
+        }
+        let bytes = ops::read_node_head_key(
+            &io.src,
+            &io.vol,
+            &io.node,
+            64 * 1024 * 1024,
+            io.key.as_ref(),
+        )?;
+        let doc = document::parse_document(&io.node.name, &bytes);
         Ok(serde_json::to_value(&doc)?)
     })
     .await?;
@@ -2460,12 +2594,25 @@ async fn api_email_messages(
     State(st): State<App>,
     Query(q): Query<ContentQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (bytes, node, _, _) = read_node_bytes(case, q.volume_id, &q.path, email::MAX_MESSAGE_BYTES)?;
-        if !email::is_email_candidate(&node.name) {
+    let io = run_case(&st, move |case| {
+        prepare_node(case, q.volume_id, &q.path)
+    })
+    .await?;
+    let v = blocking_io(move || {
+        if io.node.kind == forcore::db::KIND_DIR {
+            anyhow::bail!("path is a directory");
+        }
+        if !email::is_email_candidate(&io.node.name) {
             anyhow::bail!("file is not an EML/MBOX message container");
         }
-        let msgs = email::parse_email_file(&node.name, &bytes);
+        let bytes = ops::read_node_head_key(
+            &io.src,
+            &io.vol,
+            &io.node,
+            email::MAX_MESSAGE_BYTES,
+            io.key.as_ref(),
+        )?;
+        let msgs = email::parse_email_file(&io.node.name, &bytes);
         Ok(json!({ "messages": msgs }))
     })
     .await?;
@@ -2699,18 +2846,24 @@ async fn api_carved_info(
     Query(q): Query<CarvedQuery>,
 ) -> Result<Json<Value>, ApiErr> {
     let token = st.token.clone();
-    let v = run_case(&st, move |case| -> anyhow::Result<Value> {
-        let (vol, src) = load_volume(case, q.volume_id)?;
+    let (q_vol, q_offset, q_size, q_kind) = (q.volume_id, q.offset, q.size, q.kind.clone());
+    let (vol, src, key) = run_case(&st, move |case| -> anyhow::Result<_> {
+        let (vol, src) = load_volume(case, q_vol)?;
+        let key = case.keys.get(&vol.id).cloned();
+        Ok((vol, src, key))
+    })
+    .await?;
+    let v = blocking_io(move || {
         let img = forcore::image::Image::open(&src.path)
             .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
-        let view = ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id))?;
-        let want_size = q.size.unwrap_or(0);
+        let view = ops::open_view_with_key(&img, &vol, key.as_ref())?;
+        let want_size = q_size.unwrap_or(0);
         let preview_len = want_size.min(256 * 1024) as usize;
         if preview_len == 0 {
             anyhow::bail!("size is required");
         }
-        let preview = read_view_prefix(&view, q.offset, preview_len);
-        let (mime, file_type, category) = carved_mime(&q.kind, &preview);
+        let preview = read_view_prefix(&view, q_offset, preview_len);
+        let (mime, file_type, category) = carved_mime(&q_kind, &preview);
         let is_text = looks_text(&preview);
         let mode = if is_text {
             "text"
@@ -2721,17 +2874,17 @@ async fn api_carved_info(
         } else {
             "binary"
         };
-        let ext = q.kind.trim_start_matches('.').to_ascii_lowercase();
+        let ext = q_kind.trim_start_matches('.').to_ascii_lowercase();
         let preview_url = format!(
             "/api/artifacts/carved/raw?volume_id={}&offset={}&size={}&kind={}&token={}",
-            vol.id, q.offset, want_size, ext, token
+            vol.id, q_offset, want_size, ext, token
         );
         Ok(json!({
             "volume_id": vol.id,
             "source_id": src.id,
             "kind": ext,
             "ext": ext,
-            "offset": q.offset,
+            "offset": q_offset,
             "size": want_size,
             "mime": mime,
             "file_type": file_type,
@@ -2751,15 +2904,21 @@ async fn api_carved_raw(
     State(st): State<App>,
     Query(q): Query<CarvedQuery>,
 ) -> Result<Response, ApiErr> {
-    let v = run_case(&st, move |case| -> anyhow::Result<(Vec<u8>, String, String)> {
-        let (vol, src) = load_volume(case, q.volume_id)?;
+    let (q_vol, q_offset, q_size, q_kind) = (q.volume_id, q.offset, q.size, q.kind.clone());
+    let (vol, src, key) = run_case(&st, move |case| -> anyhow::Result<_> {
+        let (vol, src) = load_volume(case, q_vol)?;
+        let key = case.keys.get(&vol.id).cloned();
+        Ok((vol, src, key))
+    })
+    .await?;
+    let v = blocking_io(move || {
         let img = forcore::image::Image::open(&src.path)
             .map_err(|e| anyhow::anyhow!("cannot open source: {e:#}"))?;
-        let view = ops::open_view_with_key(&img, &vol, case.keys.get(&vol.id))?;
-        let size = q.size.unwrap_or(64 * 1024 * 1024).clamp(4, 64 * 1024 * 1024) as usize;
-        let data = carve::extract_at(&view, q.offset, &q.kind, size)?;
-        let (mime, _, _) = carved_mime(&q.kind, &data[..data.len().min(64 * 1024)]);
-        let ext = q.kind.trim_start_matches('.').to_ascii_lowercase();
+        let view = ops::open_view_with_key(&img, &vol, key.as_ref())?;
+        let size = q_size.unwrap_or(64 * 1024 * 1024).clamp(4, 64 * 1024 * 1024) as usize;
+        let data = carve::extract_at(&view, q_offset, &q_kind, size)?;
+        let (mime, _, _) = carved_mime(&q_kind, &data[..data.len().min(64 * 1024)]);
+        let ext = q_kind.trim_start_matches('.').to_ascii_lowercase();
         Ok((data, mime, format!("carved.{ext}")))
     })
     .await?;

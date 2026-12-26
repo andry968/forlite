@@ -7,7 +7,7 @@ import {
   type CaseState,
   type Content,
   type GrepResult,
-  type Node,
+  type Node as ApiNode,
   type Note,
   type Overview,
   type Source,
@@ -52,14 +52,14 @@ import {
   type OpenMenu,
   type TreeBuild,
   type TreeNode,
-  UI_SCALE,
+  u,
   ProgressBar,
 } from "./util";
 
-const TREE_ROW_H = 28;
-const TREE_MIN = 460;
-const PREVIEW_MIN = 300;
-const DIVIDER_W = 6;
+const TREE_ROW_H = u(28);
+const TREE_MIN = u(460);
+const PREVIEW_MIN = u(300);
+const DIVIDER_W = u(6);
 
 type Panel =
   | "main"
@@ -106,7 +106,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [revealId, setRevealId] = useState<number | null>(null);
   const [revealSeq, setRevealSeq] = useState(0);
   const [browseAddOpen, setBrowseAddOpen] = useState(false);
-  const [selected, setSelected] = useState<{ node: Node; volumeId: number } | null>(null);
+  const [selected, setSelected] = useState<{ node: ApiNode; volumeId: number } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [content, setContent] = useState<Content | null>(null);
   const [rawHit, setRawHit] = useState<{
@@ -125,13 +125,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     return Number.isFinite(saved) && saved >= PREVIEW_MIN ? saved : defaultPreviewWidth();
   });
   const [areaW, setAreaW] = useState<number>(() =>
-    typeof window === "undefined" ? 1280 : Math.round(window.innerWidth / UI_SCALE)
+    typeof window === "undefined" ? 1280 : window.innerWidth
   );
   const areaRef = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<SearchMode>("file");
-  const [searchRes, setSearchRes] = useState<Node[] | null>(null);
+  const [searchRes, setSearchRes] = useState<ApiNode[] | null>(null);
 
   const [panel, setPanel] = useState<Panel>("main");
   const [annKind, setAnnKind] = useState<"tags" | "notes">(() => {
@@ -191,12 +191,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [deletingSource, setDeletingSource] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
-  const [exportReq, setExportReq] = useState<{ node: Node; volumeId: number } | null>(null);
+  const [exportReq, setExportReq] = useState<{ node: ApiNode; volumeId: number } | null>(null);
   const [destOpen, setDestOpen] = useState(false);
   const [exportLastDir, setExportLastDir] = useState("");
 
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const activeScopeRef = useRef<HTMLElement | null>(null);
+  const dragScopeRef = useRef<HTMLElement | null>(null);
+  const clampingSelRef = useRef(false);
 
   const contentReq = useRef(0);
   const searchReq = useRef(0);
@@ -343,6 +345,101 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [deleteReq, deletingSource]);
+  // Selection is scoped to the nearest [data-scope] ancestor. A drag that starts
+  // inside a scope is clamped to that scope; drags from chrome create no text
+  // selection (CSS user-select: none on chrome).
+  const scopeOfNode = (node: Node | null): HTMLElement | null => {
+    const el = node instanceof HTMLElement ? node : node?.parentElement ?? null;
+    return (el?.closest("[data-scope]") as HTMLElement | null) ?? null;
+  };
+  const isFieldEl = (t: EventTarget | null): boolean =>
+    t instanceof HTMLElement &&
+    (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+
+  const clampSelectionToScope = useCallback((scope: HTMLElement | null) => {
+    if (!scope || !scope.isConnected || clampingSelRef.current) return;
+    if (isFieldEl(document.activeElement)) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (range.collapsed) return;
+    const sr = document.createRange();
+    sr.selectNodeContents(scope);
+    // Range entirely before or after the scope: drop the selection.
+    if (
+      range.compareBoundaryPoints(Range.END_TO_START, sr) < 0 ||
+      range.compareBoundaryPoints(Range.START_TO_END, sr) > 0
+    ) {
+      clampingSelRef.current = true;
+      sel.removeAllRanges();
+      clampingSelRef.current = false;
+      return;
+    }
+    const startBefore = range.compareBoundaryPoints(Range.START_TO_START, sr) < 0;
+    const endAfter = range.compareBoundaryPoints(Range.END_TO_END, sr) > 0;
+    if (!startBefore && !endAfter) return;
+    const next = range.cloneRange();
+    if (startBefore) next.setStart(sr.startContainer, sr.startOffset);
+    if (endAfter) next.setEnd(sr.endContainer, sr.endOffset);
+    clampingSelRef.current = true;
+    sel.removeAllRanges();
+    sel.addRange(next);
+    clampingSelRef.current = false;
+  }, []);
+
+  const resolveScope = useCallback((): HTMLElement | null => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+      const s = scopeOfNode(sel.anchorNode) ?? scopeOfNode(sel.focusNode);
+      if (s) return s;
+    }
+    const focused = scopeOfNode(document.activeElement);
+    if (focused) return focused;
+    if (activeScopeRef.current?.isConnected) return activeScopeRef.current;
+    return document.querySelector<HTMLElement>(".center [data-scope], .landing [data-scope]");
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (isFieldEl(e.target)) {
+        dragScopeRef.current = scopeOfNode(e.target as Node);
+        return;
+      }
+      const scope = scopeOfNode(e.target as Node);
+      dragScopeRef.current = scope;
+      if (scope) activeScopeRef.current = scope;
+    };
+    const onPointerUp = () => {
+      dragScopeRef.current = null;
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      const scope = scopeOfNode(e.target as Node);
+      if (scope) activeScopeRef.current = scope;
+    };
+    const onSelectionChange = () => {
+      if (clampingSelRef.current) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+      const scope = dragScopeRef.current ?? scopeOfNode(sel.anchorNode);
+      if (scope) {
+        activeScopeRef.current = scope;
+        clampSelectionToScope(scope);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    window.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [clampSelectionToScope]);
+
   // Navigasi shortcut (registry `shortcuts.ts`): Ctrl+1..9 top-level tab,
   // Alt+1..x sub-tab, / search, ? Help, Ctrl+O add source, Ctrl+B sidebar,
   // Ctrl+A select all scoped, Ctrl+C copy scoped, Esc tutup overlay teratas.
@@ -422,7 +519,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         return;
       }
       if (mod && !e.altKey && key.toLowerCase() === "a") {
-        const scope = activeScopeRef.current;
+        const scope = resolveScope();
         if (!scope) return;
         e.preventDefault();
         const sel = window.getSelection();
@@ -431,17 +528,18 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         const range = document.createRange();
         range.selectNodeContents(scope);
         sel.addRange(range);
+        activeScopeRef.current = scope;
         return;
       }
       if (mod && !e.altKey && key.toLowerCase() === "c") {
-        const scope = activeScopeRef.current;
-        if (!scope) return;
+        if (isFieldEl(t)) return;
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed) return;
+        const scope = resolveScope();
+        if (scope) clampSelectionToScope(scope);
+        const text = window.getSelection()?.toString() ?? "";
+        if (!text) return;
         e.preventDefault();
-        const anchorIn = scope.contains(sel.anchorNode);
-        const focusIn = scope.contains(sel.focusNode);
-        const text = anchorIn && focusIn ? sel.toString() : scope.innerText ?? "";
         void navigator.clipboard.writeText(text).catch(() => setErr("Clipboard is not available"));
         return;
       }
@@ -467,13 +565,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [menu, rawHit, carvedHit, previewOpen, panel]);
+  }, [menu, rawHit, carvedHit, previewOpen, panel, resolveScope, clampSelectionToScope]);
 
   // Track center+preview area width to clamp the preview pane.
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
-    const update = () => setAreaW(el.clientWidth || Math.round(window.innerWidth / UI_SCALE));
+    const update = () => setAreaW(el.clientWidth || window.innerWidth);
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -544,19 +642,19 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         const params = new URLSearchParams({ q, limit: "200" });
         if (searchMode === "file") {
           params.set("all", "true");
-          const r = await api<{ results: Node[] }>(`/api/search?${params.toString()}`);
+          const r = await api<{ results: ApiNode[] }>(`/api/search?${params.toString()}`);
           if (id !== searchReq.current) return;
           setSearchRes(r.results.filter((n) => n.name !== "$OrphanFiles"));
         } else if (searchMode === "content") {
-          const r = await api<{ results: Node[] }>(`/api/search-content?${params.toString()}`);
+          const r = await api<{ results: ApiNode[] }>(`/api/search-content?${params.toString()}`);
           if (id !== searchReq.current) return;
           setSearchRes(r.results);
         } else {
-          const nameP = api<{ results: Node[] }>(`/api/search?${params.toString()}&all=true`);
-          const contentP = api<{ results: Node[] }>(`/api/search-content?${params.toString()}`);
+          const nameP = api<{ results: ApiNode[] }>(`/api/search?${params.toString()}&all=true`);
+          const contentP = api<{ results: ApiNode[] }>(`/api/search-content?${params.toString()}`);
           const [nr, cr] = await Promise.all([nameP, contentP]);
           if (id !== searchReq.current) return;
-          const seen = new Map<string, Node>();
+          const seen = new Map<string, ApiNode>();
           for (const n of nr.results) {
             if (n.name === "$OrphanFiles") continue;
             seen.set(`${n.volume_id}:${n.path}`, n);
@@ -701,7 +799,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     }
   }, [annKind]);
 
-  const selectFile = useCallback(async (node: Node, volumeId: number) => {
+  const selectFile = useCallback(async (node: ApiNode, volumeId: number) => {
     if (node.kind === KIND_DIR) return;
     setSelected({ node, volumeId });
     setPreviewOpen(true);
@@ -722,7 +820,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
 
   // Open an entry from any panel: preview only, panel/source stay intact.
   const openEntry = useCallback(
-    (n: Node) => {
+    (n: ApiNode) => {
       const vid = n.volume_id;
       if (vid === undefined || vid === null) {
         setErr("This item has no volume id");
@@ -772,7 +870,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   );
 
   const seeInMain = useCallback(
-    (n: Node) => {
+    (n: ApiNode) => {
       const vid = n.volume_id;
       if (vid === undefined || vid === null || !st) return;
       let sid = n.source_id;
@@ -797,7 +895,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   );
 
   const openTreeFile = useCallback(
-    (n: Node) => {
+    (n: ApiNode) => {
       if (!volume) return;
       void selectFile(n, volume.id);
     },
@@ -823,10 +921,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     let scope = (e.currentTarget as HTMLElement | null)?.closest("[data-scope]") as HTMLElement | null;
     if (!scope) scope = activeScopeRef.current;
     if (scope) activeScopeRef.current = scope;
-    const selText = window.getSelection()?.toString() ?? "";
     const copy = () => {
-      const txt = selText.trim() ? selText : opts?.copyText ?? scope?.innerText ?? "";
-      void copyToClipboard(txt);
+      // Read the selection at click time and clamp it to the scope.
+      if (scope) clampSelectionToScope(scope);
+      const sel = window.getSelection();
+      let txt = sel && !sel.isCollapsed ? sel.toString() : "";
+      if (!txt) txt = opts?.copyText ?? "";
+      if (txt) void copyToClipboard(txt);
     };
     const selectAll = () => {
       if (!scope) return;
@@ -846,11 +947,11 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       items.push(...opts.extra);
     }
     setMenu({
-      x: Math.min(e.clientX / UI_SCALE, window.innerWidth / UI_SCALE - 200),
-      y: Math.min(e.clientY / UI_SCALE, window.innerHeight / UI_SCALE - 32 * items.length - 16),
+      x: Math.max(0, Math.min(e.clientX, window.innerWidth - u(200))),
+      y: Math.max(0, Math.min(e.clientY, window.innerHeight - u(32) * items.length - u(16))),
       items,
     });
-  }, [copyToClipboard]);
+  }, [copyToClipboard, clampSelectionToScope]);
 
   const addTag = useCallback(
     async (nodeId: number, label: string) => {
@@ -1004,7 +1105,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   }, [st?.case_id, onClosed]);
 
   const doExport = useCallback(
-    async (node: Node, volumeId: number, dest: string, overwrite: boolean) => {
+    async (node: ApiNode, volumeId: number, dest: string, overwrite: boolean) => {
       setExportMsg(`Exporting ${node.name}…`);
       try {
         const r = await api<{ files: number; bytes: number; target: string }>("/api/export", {
@@ -1110,7 +1211,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     const startX = e.clientX;
     const startW = effPreviewW;
     const move = (ev: PointerEvent) => {
-      const next = startW - (ev.clientX - startX) / UI_SCALE;
+      const next = startW - (ev.clientX - startX);
       setPreviewWidth(Math.min(Math.max(next, PREVIEW_MIN), maxPreview));
     };
     const up = () => {
@@ -1167,7 +1268,6 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               </button>
             ))}
           </nav>
-          <div className="spacer" />
           <div className="search-bar">
             <input
               ref={searchInputRef}
@@ -1628,10 +1728,10 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
               onKeyDown={(e) => {
                 if (e.key === "ArrowLeft") {
                   e.preventDefault();
-                  setPreviewWidth(Math.min(Math.max(effPreviewW + (e.shiftKey ? 64 : 16), PREVIEW_MIN), maxPreview));
+                  setPreviewWidth(Math.min(Math.max(effPreviewW + (e.shiftKey ? u(64) : u(16)), PREVIEW_MIN), maxPreview));
                 } else if (e.key === "ArrowRight") {
                   e.preventDefault();
-                  setPreviewWidth(Math.min(Math.max(effPreviewW - (e.shiftKey ? 64 : 16), PREVIEW_MIN), maxPreview));
+                  setPreviewWidth(Math.min(Math.max(effPreviewW - (e.shiftKey ? u(64) : u(16)), PREVIEW_MIN), maxPreview));
                 }
               }}
             />
@@ -1845,13 +1945,13 @@ function TreeView({
   onCollapseAll: () => void;
   onExpandIds: (ids: number[]) => void;
   selectedId?: number;
-  onOpenFile: (n: Node) => void;
+  onOpenFile: (n: ApiNode) => void;
   revealId: number | null;
   revealSeq: number;
   kbdActive: boolean;
   openMenu: OpenMenu;
-  onDownload: (n: Node, isDir: boolean) => void;
-  onCopyPath: (n: Node) => void;
+  onDownload: (n: ApiNode, isDir: boolean) => void;
+  onCopyPath: (n: ApiNode) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
