@@ -747,8 +747,10 @@ pub fn export_node(
     if !dest_dir.is_dir() {
         bail!("destination is not a directory: {}", dest_dir.display());
     }
-    let dest_root = std::fs::canonicalize(dest_dir)
-        .with_context(|| format!("cannot access destination {}", dest_dir.display()))?;
+    let dest_root = crate::paths::clean_canonical(
+        std::fs::canonicalize(dest_dir)
+            .with_context(|| format!("cannot access destination {}", dest_dir.display()))?,
+    );
     let is_dir = node.kind == crate::db::KIND_DIR;
     let mut jobs: Vec<(NodeRec, PathBuf)> = Vec::new();
     let mut dirs_to_create: Vec<PathBuf> = Vec::new();

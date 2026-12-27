@@ -274,11 +274,9 @@ fn main() -> Result<()> {
 }
 
 fn default_case() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("forlite").join("case.db")
+    forcore::paths::data_root()
+        .join("forlite")
+        .join("case.db")
 }
 
 fn cmd_add(

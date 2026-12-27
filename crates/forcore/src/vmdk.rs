@@ -22,7 +22,6 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 const GD_AT_END: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -62,13 +61,13 @@ impl Vmdk {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut head = [0u8; 64];
         let f = File::open(path)?;
-        let n = f.read_at(&mut head, 0)?;
+        let n = crate::io::read_at(&f, &mut head, 0)?;
         if n >= 8 && &head[..8] == b"# Disk " {
             return Self::from_descriptor(path);
         }
         // Descriptor bisa diawali whitespace / komentar.
         let mut probe = [0u8; 1024];
-        let pn = f.read_at(&mut probe, 0)?;
+        let pn = crate::io::read_at(&f, &mut probe, 0)?;
         let text = String::from_utf8_lossy(&probe[..pn]);
         if text.trim_start().starts_with("# Disk DescriptorFile") {
             return Self::from_descriptor(path);
@@ -182,7 +181,7 @@ impl Vmdk {
             match &ext.backing {
                 Backing::Zero => buf[done..done + n].fill(0),
                 Backing::Raw { file, base } => {
-                    file.read_exact_at(&mut buf[done..done + n], base + in_ext)?;
+                    crate::io::read_exact_at(file, &mut buf[done..done + n], base + in_ext)?;
                 }
                 Backing::Sparse(sp) => {
                     sp.read_at(in_ext, &mut buf[done..done + n])?;
@@ -198,7 +197,7 @@ impl SparseExtent {
     fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let mut hdr = [0u8; 512];
-        file.read_exact_at(&mut hdr, 0)?;
+        crate::io::read_exact_at(&file, &mut hdr, 0)?;
         if &hdr[..4] != b"KDMV" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -228,7 +227,7 @@ impl SparseExtent {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "VMDK terlalu kecil"));
             }
             let mut footer = [0u8; 512];
-            file.read_exact_at(&mut footer, flen - 1024)?;
+            crate::io::read_exact_at(&file, &mut footer, flen - 1024)?;
             if &footer[..4] != b"KDMV" {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "footer VMDK tidak valid"));
             }
@@ -269,8 +268,11 @@ impl SparseExtent {
                 if gte == 0 || (self.zeroed_flag && gte == 1) {
                     buf[done..done + n].fill(0);
                 } else {
-                    self.file
-                        .read_exact_at(&mut buf[done..done + n], gte as u64 * SECTOR + within)?;
+                    crate::io::read_exact_at(
+                        &self.file,
+                        &mut buf[done..done + n],
+                        gte as u64 * SECTOR + within,
+                    )?;
                 }
             }
             done += n;
@@ -280,7 +282,7 @@ impl SparseExtent {
 
     fn read_u32(&self, off: u64) -> io::Result<u32> {
         let mut b = [0u8; 4];
-        self.file.read_exact_at(&mut b, off)?;
+        crate::io::read_exact_at(&self.file, &mut b, off)?;
         Ok(u32::from_le_bytes(b))
     }
 }

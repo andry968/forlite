@@ -57,15 +57,20 @@ struct Args {
     /// Directory where saved cases live (one `<id>.db` per case).
     #[arg(long, env = "FORLITE_CASES_DIR")]
     cases_dir: Option<PathBuf>,
+    /// Portable data directory: cases go to `<dir>/cases` and MCP state to
+    /// `<dir>/forlite/active.json` unless the explicit flags/env are set.
+    #[arg(long, env = "FORLITE_DATA_DIR")]
+    data_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 8765)]
     port: u16,
-    /// Session token. Default: random from /dev/urandom.
+    /// Session token. Default: random from the OS RNG.
     #[arg(long)]
     token: Option<String>,
     /// Do not open the browser automatically.
     #[arg(long)]
     no_open: bool,
-    /// Runtime state file read by `forlite-mcp` (default ~/.forlite/active.json).
+    /// Runtime state file read by `forlite-mcp` (default `~/.forlite/active.json`
+    /// on Unix, `%LOCALAPPDATA%\forlite\active.json` on Windows).
     #[arg(long, env = "FORLITE_STATE_FILE")]
     state_file: Option<PathBuf>,
     /// Exit cleanly when stdin reaches EOF (used by the Tauri desktop sidecar).
@@ -122,10 +127,10 @@ impl IntoResponse for ApiErr {
     }
 }
 
-fn random_token() -> String {
+fn random_token() -> anyhow::Result<String> {
     let mut b = [0u8; 16];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("cannot generate random token: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// Run a closure against the active case on a blocking thread.
@@ -148,10 +153,20 @@ where
 }
 
 fn default_state_file() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".forlite").join("active.json");
+    forcore::paths::default_state_file()
+}
+
+fn open_browser_url(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
     }
-    std::env::temp_dir().join("forlite").join("active.json")
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
 }
 
 const REPO_URL: &str = "https://github.com/andry968/forlite";
@@ -385,7 +400,7 @@ async fn shutdown_signal(
             let trigger = trigger.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(1000));
-                if !Path::new("/proc").join(pid.to_string()).exists() {
+                if !formcp::transport::pid_alive(pid) {
                     trigger();
                     break;
                 }
@@ -417,15 +432,27 @@ async fn shutdown_signal(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let token = args.token.clone().unwrap_or_else(random_token);
+    let token = match args.token.clone() {
+        Some(t) => t,
+        None => random_token()?,
+    };
     let (events, _) = broadcast::channel::<String>(64);
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let cases_dir = args
         .cases_dir
         .clone()
+        .or_else(|| args.data_dir.as_ref().map(|d| d.join("cases")))
         .unwrap_or_else(cases::default_cases_dir);
     let _ = std::fs::create_dir_all(&cases_dir);
-    let state_file = args.state_file.clone().unwrap_or_else(default_state_file);
+    let state_file = args
+        .state_file
+        .clone()
+        .or_else(|| {
+            args.data_dir
+                .as_ref()
+                .map(|d| d.join("forlite").join("active.json"))
+        })
+        .unwrap_or_else(default_state_file);
 
     let active = if let Some(path) = &args.case {
         let db = Db::open(path)?;
@@ -481,7 +508,7 @@ async fn main() -> anyhow::Result<()> {
     println!("  open : {url}");
 
     if !args.no_open {
-        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+        open_browser_url(&url);
     }
 
     let serve = std::future::IntoFuture::into_future(
@@ -1044,10 +1071,39 @@ struct BrowseQuery {
 }
 
 fn browse_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    forcore::paths::home_dir()
         .filter(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+                PathBuf::from(format!("{drive}\\"))
+            }
+            #[cfg(not(windows))]
+            {
+                PathBuf::from("/")
+            }
+        })
+}
+
+fn metadata_hidden(name: &str, meta: &std::fs::Metadata) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return (meta.file_attributes() & 0x2) != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn canonical_clean(p: &Path) -> PathBuf {
+    forcore::paths::clean_canonical(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
 }
 
 fn is_image_name(name: &str) -> bool {
@@ -1103,7 +1159,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
         } else if !meta.is_dir() {
             anyhow::bail!("`{}` is not a directory or regular file", p.display());
         }
-        let dir = std::fs::canonicalize(&p).unwrap_or(p);
+        let dir = canonical_clean(&p);
 
         let mut rows: Vec<(bool, bool, bool, String, PathBuf, u64, bool, bool)> = Vec::new();
         let rd = std::fs::read_dir(&dir)
@@ -1120,7 +1176,7 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
             let is_dir = meta.is_dir();
             let symlink = e.file_type().map(|t| t.is_symlink()).unwrap_or(false);
             let image = !is_dir && is_image_name(&name);
-            let hidden = name.starts_with('.');
+            let hidden = metadata_hidden(&name, &meta);
             let writable = is_dir && dir_writable(&path);
             if rows.len() >= 5000 {
                 truncated = true;
@@ -1158,11 +1214,23 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
             shortcuts.push(json!({ "name": name, "path": ps }));
         };
         push_sc("Home", home);
-        push_sc("Root /", PathBuf::from("/"));
-        push_sc("/tmp", PathBuf::from("/tmp"));
-        push_sc("/mnt", PathBuf::from("/mnt"));
-        push_sc("/media", PathBuf::from("/media"));
-        push_sc("/run/media", PathBuf::from("/run/media"));
+        #[cfg(unix)]
+        {
+            push_sc("Root /", PathBuf::from("/"));
+            push_sc("/tmp", PathBuf::from("/tmp"));
+            push_sc("/mnt", PathBuf::from("/mnt"));
+            push_sc("/media", PathBuf::from("/media"));
+            push_sc("/run/media", PathBuf::from("/run/media"));
+        }
+        #[cfg(windows)]
+        {
+            for c in 'A'..='Z' {
+                let drive = PathBuf::from(format!("{c}:\\"));
+                if drive.is_dir() {
+                    push_sc(&format!("Drive {c}:"), drive);
+                }
+            }
+        }
         if let Ok(cwd) = std::env::current_dir() {
             push_sc("Working folder", cwd);
         }
@@ -1182,9 +1250,14 @@ async fn api_browse(Query(q): Query<BrowseQuery>) -> Result<Json<Value>, ApiErr>
                 })
             })
             .collect();
+        let parent = if forcore::paths::is_root(&dir) {
+            None
+        } else {
+            dir.parent().map(|p| p.to_string_lossy().to_string())
+        };
         Ok(json!({
             "path": dir.to_string_lossy(),
-            "parent": dir.parent().map(|p| p.to_string_lossy().to_string()),
+            "parent": parent,
             "shortcuts": shortcuts,
             "entries": entries,
             "truncated": truncated,
@@ -1224,7 +1297,7 @@ async fn api_mkdir(Json(req): Json<MkdirReq>) -> Result<Json<Value>, ApiErr> {
         }
         std::fs::create_dir(&target)
             .map_err(|e| anyhow::anyhow!("cannot create folder: {e}"))?;
-        let canon = std::fs::canonicalize(&target).unwrap_or(target);
+        let canon = canonical_clean(&target);
         Ok(json!({ "path": canon.to_string_lossy() }))
     })
     .await
@@ -1247,7 +1320,7 @@ fn looks_text(b: &[u8]) -> bool {
     if b.is_empty() {
         return true;
     }
-    let head = &b[..b.len().min(8192)];
+    let head = &b[..b.len().min(64 * 1024)];
     if head.contains(&0) {
         return false;
     }
@@ -2981,6 +3054,15 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    #[test]
+    fn random_token_is_hex_and_unique() {
+        let a = random_token().unwrap();
+        let b = random_token().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
     fn test_app() -> Router {
         let dir = std::env::temp_dir().join(format!(
             "forlite_server_version_test_{}",
@@ -2988,11 +3070,13 @@ mod tests {
         ));
         let _ = std::fs::create_dir_all(&dir);
         let (events, _) = tokio::sync::broadcast::channel::<String>(4);
+        let (shutdown, _) = tokio::sync::watch::channel(false);
         build_router(App {
             cases_dir: dir.join("cases"),
             active: Arc::new(Mutex::new(None)),
             token: Arc::new("test-token".to_string()),
             events,
+            shutdown,
             port: 0,
             state_file: dir.join("active.json"),
         })

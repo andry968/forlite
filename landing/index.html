@@ -8,212 +8,1391 @@
       name="description"
       content="Forlite is a lightweight local-first digital forensics workbench for examining disk images and investigating filesystem data."
     />
+    <meta name="theme-color" content="#fbfaf8" />
     <link rel="icon" type="image/png" href="favicon.png" />
     <style>
       :root {
-        --bg: #f5f6f8;
+        --bg: #fbfaf8;
+        --bg-2: #f4f2ee;
         --surface: #ffffff;
-        --text: #1f2937;
-        --muted: #6b7280;
-        --line: #e5e7eb;
-        --accent: #3f4651;
-        --accent-hover: #2b3038;
-        --teal: #0d9488;
-        color-scheme: light dark;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #13151a;
-          --surface: #1b1f27;
-          --text: #e5e7eb;
-          --muted: #9ca3af;
-          --line: #2a303b;
-          --accent: #5b6472;
-          --accent-hover: #737d8c;
-          --teal: #2dd4bf;
-        }
+        --ink: #141414;
+        --ink-2: #2a2a2a;
+        --muted: #6b6b6b;
+        --line: rgba(20, 20, 20, 0.09);
+        --line-strong: rgba(20, 20, 20, 0.16);
+        --red: #d91f2b;
+        --red-dark: #ad131e;
+        --red-soft: rgba(217, 31, 43, 0.08);
+        --teal: #0f8a6a;
+        --amber: #c27a12;
+        --violet: #6d4aff;
+        --code-bg: #171717;
+        --code-ink: #f5f2ec;
+        --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+        --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+        --shadow-sm: 0 1px 2px rgba(20, 20, 20, 0.04), 0 4px 14px rgba(20, 20, 20, 0.04);
+        --shadow-lg: 0 24px 70px -24px rgba(20, 20, 20, 0.28), 0 8px 24px rgba(20, 20, 20, 0.06);
+        --radius: 18px;
+        color-scheme: light;
       }
       * { box-sizing: border-box; }
-      html, body { margin: 0; padding: 0; }
+      html { scroll-behavior: smooth; }
       body {
+        margin: 0;
+        padding: 0;
         background: var(--bg);
-        color: var(--text);
-        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        color: var(--ink);
+        font-family: var(--sans);
         line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
       }
-      a { color: var(--accent); }
-      a:hover { color: var(--accent-hover); }
-      .wrap { width: min(980px, 92vw); margin: 0 auto; }
-      header { padding: 22px 0 10px; display: flex; align-items: center; gap: 12px; }
-      .logo { width: 40px; height: 40px; object-fit: contain; flex: none; }
-      .brand { font-size: 19px; font-weight: 700; letter-spacing: 0.2px; }
-      .tag { color: var(--muted); font-size: 13px; margin-left: auto; }
-      .hero {
+      ::selection { background: rgba(217, 31, 43, 0.16); }
+      a { color: inherit; }
+      img { max-width: 100%; display: block; }
+      button { font: inherit; color: inherit; }
+      .wrap { width: min(1140px, 92vw); margin: 0 auto; }
+      .mono { font-family: var(--mono); }
+      .muted { color: var(--muted); }
+
+      /* ---------- ambient background ---------- */
+      .bg {
+        position: fixed;
+        inset: 0;
+        z-index: -1;
+        pointer-events: none;
+        overflow: hidden;
+        background:
+          radial-gradient(1200px 520px at 78% -8%, rgba(217, 31, 43, 0.09), transparent 62%),
+          radial-gradient(900px 520px at -6% 30%, rgba(194, 122, 18, 0.07), transparent 60%),
+          linear-gradient(180deg, #fdfcfb 0%, var(--bg) 42%, #f6f4f0 100%);
+      }
+      .bg::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(to right, rgba(20, 20, 20, 0.045) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(20, 20, 20, 0.045) 1px, transparent 1px);
+        background-size: 56px 56px;
+        mask-image: radial-gradient(ellipse 90% 55% at 50% 0%, #000 20%, transparent 78%);
+        -webkit-mask-image: radial-gradient(ellipse 90% 55% at 50% 0%, #000 20%, transparent 78%);
+      }
+      .orb {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(70px);
+        opacity: 0.5;
+        animation: drift 18s ease-in-out infinite alternate;
+      }
+      .orb.a { width: 340px; height: 340px; background: rgba(217, 31, 43, 0.16); top: 12%; right: -80px; }
+      .orb.b { width: 300px; height: 300px; background: rgba(15, 138, 106, 0.12); top: 52%; left: -100px; animation-delay: -6s; }
+
+      /* ---------- nav ---------- */
+      .nav {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        backdrop-filter: blur(16px) saturate(1.4);
+        -webkit-backdrop-filter: blur(16px) saturate(1.4);
+        background: rgba(251, 250, 248, 0.72);
+        border-bottom: 1px solid transparent;
+        transition: border-color 0.25s, background 0.25s;
+      }
+      .nav.scrolled {
+        border-bottom-color: var(--line);
+        background: rgba(251, 250, 248, 0.9);
+      }
+      .nav-inner {
         display: flex;
         align-items: center;
-        gap: 34px;
-        flex-wrap: wrap;
-        padding: 26px 0 30px;
+        gap: 22px;
+        height: 64px;
       }
-      .hero-logo {
-        width: 200px;
-        height: 200px;
-        object-fit: contain;
-        flex: none;
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        font-weight: 750;
+        font-size: 18px;
+        letter-spacing: -0.02em;
       }
-      .tagline { color: var(--muted); font-size: 13px; letter-spacing: 0.4px; }
-      .brand-block { display: flex; flex-direction: column; gap: 2px; }
-      .hero-copy { flex: 1 1 320px; min-width: 260px; }
-      h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.2; }
-      .lead { margin: 0 0 18px; color: var(--muted); font-size: 16px; }
-      .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+      .brand img { width: 30px; height: 30px; object-fit: contain; }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-left: 8px;
+      }
+      .nav-links a {
+        text-decoration: none;
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 500;
+        padding: 7px 11px;
+        border-radius: 9px;
+        transition: color 0.16s, background 0.16s;
+      }
+      .nav-links a:hover { color: var(--ink); background: rgba(20, 20, 20, 0.045); }
+      .nav-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+      .nav-version {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+        border: 1px solid var(--line);
+        background: var(--surface);
+        border-radius: 999px;
+        padding: 3px 10px;
+        white-space: nowrap;
+      }
+      .menu-btn {
+        display: none;
+        width: 38px; height: 38px;
+        align-items: center; justify-content: center;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--surface);
+        cursor: pointer;
+      }
+      .menu-btn svg { width: 18px; height: 18px; }
+
+      /* ---------- buttons ---------- */
       .btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 10px 16px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
+        gap: 8px;
+        padding: 11px 17px;
+        border-radius: 11px;
+        border: 1px solid var(--line-strong);
         background: var(--surface);
-        color: var(--text);
+        color: var(--ink);
         text-decoration: none;
-        font-weight: 600;
+        font-weight: 620;
         font-size: 14px;
+        line-height: 1.1;
+        cursor: pointer;
+        transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s, background 0.16s, color 0.16s;
+        box-shadow: 0 1px 2px rgba(20, 20, 20, 0.04);
+        white-space: nowrap;
       }
-      .btn:hover { border-color: var(--accent); color: var(--text); }
-      .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-      .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
-      .meta { font-size: 12.5px; color: var(--muted); }
-      .grid {
+      .btn:hover { transform: translateY(-2px); border-color: rgba(20, 20, 20, 0.3); box-shadow: 0 8px 20px -8px rgba(20, 20, 20, 0.28); }
+      .btn:active { transform: translateY(0); }
+      .btn svg { width: 16px; height: 16px; flex: none; }
+      .btn-primary {
+        background: linear-gradient(180deg, #e22733, var(--red));
+        border-color: var(--red-dark);
+        color: #fff;
+        box-shadow: 0 8px 22px -8px rgba(217, 31, 43, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      }
+      .btn-primary:hover { background: linear-gradient(180deg, #d8202c, var(--red-dark)); border-color: var(--red-dark); box-shadow: 0 12px 28px -8px rgba(217, 31, 43, 0.62); }
+      .btn-sm { padding: 8px 13px; font-size: 13px; border-radius: 9px; }
+      .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
+      .btn-ghost:hover { background: rgba(20, 20, 20, 0.05); border-color: transparent; box-shadow: none; color: var(--ink); }
+
+      /* ---------- hero ---------- */
+      .hero {
+        padding: 72px 0 54px;
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 12px;
-        padding: 6px 0 26px;
+        grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
+        gap: 46px;
+        align-items: center;
       }
-      .card {
-        background: var(--surface);
+      .hero-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 560;
+        color: var(--ink-2);
+        background: rgba(255, 255, 255, 0.8);
         border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 14px 16px;
+        border-radius: 999px;
+        padding: 5px 12px 5px 8px;
+        margin-bottom: 20px;
+        box-shadow: var(--shadow-sm);
+        backdrop-filter: blur(6px);
       }
-      .card h2 { margin: 0 0 6px; font-size: 14px; }
-      .card p { margin: 0; font-size: 13px; color: var(--muted); }
-      .install {
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 14px 16px;
-        margin-bottom: 26px;
+      .pulse {
+        width: 8px; height: 8px; border-radius: 50%;
+        background: var(--red);
+        box-shadow: 0 0 0 0 rgba(217, 31, 43, 0.45);
+        animation: pulse 2.2s infinite;
       }
-      .install h2 { margin: 0 0 8px; font-size: 14px; }
-      pre {
-        margin: 0;
-        padding: 10px 12px;
-        border-radius: 6px;
-        background: var(--bg);
-        border: 1px solid var(--line);
-        overflow-auto;
-        font-size: 12px;
+      .hero h1 {
+        margin: 0 0 18px;
+        font-size: clamp(40px, 5.4vw, 66px);
+        line-height: 1.02;
+        letter-spacing: -0.045em;
+        font-weight: 790;
       }
-      footer {
-        border-top: 1px solid var(--line);
-        padding: 16px 0 28px;
+      .hero h1 .grad {
+        background: linear-gradient(100deg, var(--red) 0%, #f05a3c 48%, #c27a12 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .lead {
+        margin: 0 0 26px;
+        font-size: clamp(16px, 1.5vw, 18px);
+        color: var(--muted);
+        max-width: 33rem;
+        line-height: 1.65;
+      }
+      .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+      .hero-meta {
         font-size: 12.5px;
         color: var(--muted);
+        font-family: var(--mono);
+        min-height: 1.6em;
+      }
+      .trust-row {
         display: flex;
-        gap: 14px;
         flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 18px;
+      }
+      .trust-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--ink-2);
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 4px 10px;
+      }
+      .trust-pill i {
+        width: 6px; height: 6px; border-radius: 50%;
+        background: var(--teal);
+        display: inline-block;
+      }
+
+      /* ---------- app mock ---------- */
+      .mock-wrap { position: relative; perspective: 1400px; }
+      .mock-glow {
+        position: absolute;
+        inset: 8% -4% -8% -4%;
+        background: radial-gradient(closest-side, rgba(217, 31, 43, 0.22), transparent 72%);
+        filter: blur(28px);
+        z-index: -1;
+        animation: breathe 6s ease-in-out infinite;
+      }
+      .mock {
+        position: relative;
+        background: var(--surface);
+        border: 1px solid var(--line-strong);
+        border-radius: 16px;
+        box-shadow: var(--shadow-lg);
+        overflow: hidden;
+        font-size: 11.5px;
+        transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+        transition: transform 0.25s ease-out;
+        will-change: transform;
+      }
+      .mock-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 12px;
+        background: linear-gradient(180deg, #faf9f7, #f1efeb);
+        border-bottom: 1px solid var(--line);
+      }
+      .mock-dots { display: flex; gap: 5px; }
+      .mock-dots span { width: 8px; height: 8px; border-radius: 50%; background: #d8d4ce; }
+      .mock-dots span:first-child { background: #e2635c; }
+      .mock-dots span:nth-child(2) { background: #e3b04b; }
+      .mock-dots span:nth-child(3) { background: #64b97c; }
+      .mock-title { font-weight: 650; font-size: 11px; margin-left: 4px; }
+      .mock-case { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+      .mock-tabs {
+        display: flex;
+        gap: 2px;
+        padding: 7px 10px 0;
+        border-bottom: 1px solid var(--line);
+        background: #fcfbfa;
+        overflow: hidden;
+      }
+      .mock-tab {
+        padding: 5px 8px 7px;
+        color: var(--muted);
+        font-size: 10.5px;
+        font-weight: 550;
+        border-bottom: 2px solid transparent;
+        white-space: nowrap;
+      }
+      .mock-tab.on { color: var(--ink); border-bottom-color: var(--red); font-weight: 700; }
+      .mock-body { display: grid; grid-template-columns: 118px minmax(0, 1fr) 132px; min-height: 286px; }
+      .mock-side { border-right: 1px solid var(--line); background: #faf9f7; padding: 9px 8px; }
+      .mock-side-title { font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 2px 3px 6px; font-weight: 700; }
+      .mock-src {
+        display: flex; align-items: center; gap: 6px;
+        padding: 5px 6px;
+        border-radius: 6px;
+        margin-bottom: 3px;
+        font-size: 9.5px;
+        color: var(--ink-2);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .mock-src.on { background: var(--red-soft); color: var(--red-dark); font-weight: 650; box-shadow: inset 2px 0 0 var(--red); }
+      .mock-src i { width: 10px; height: 10px; border-radius: 3px; background: currentColor; opacity: 0.35; flex: none; }
+      .mock-main { position: relative; padding: 10px 11px; overflow: hidden; background: #fff; }
+      .mock-progress {
+        height: 3px; border-radius: 999px; background: #efece7; overflow: hidden; margin-bottom: 9px;
+      }
+      .mock-progress b {
+        display: block; height: 100%; width: 40%;
+        background: linear-gradient(90deg, var(--red), #f08a52);
+        border-radius: inherit;
+        animation: scanbar 4.5s ease-in-out infinite;
+      }
+      .mock-head { display: flex; justify-content: space-between; font-size: 9px; color: var(--muted); margin-bottom: 6px; font-family: var(--mono); }
+      .mrow {
+        display: grid;
+        grid-template-columns: 58px minmax(0, 1fr) 30px;
+        gap: 6px;
+        align-items: center;
+        padding: 5px 4px;
+        border-bottom: 1px solid rgba(20, 20, 20, 0.055);
+        font-family: var(--mono);
+        font-size: 9.2px;
+        color: var(--ink-2);
+        border-radius: 4px;
+        animation: rowin 0.5s both;
+      }
+      .mrow:nth-child(3) { animation-delay: 0.05s; }
+      .mrow:nth-child(4) { animation-delay: 0.12s; }
+      .mrow:nth-child(5) { animation-delay: 0.19s; }
+      .mrow:nth-child(6) { animation-delay: 0.26s; }
+      .mrow:nth-child(7) { animation-delay: 0.33s; }
+      .mrow.on { background: var(--red-soft); box-shadow: inset 2px 0 0 var(--red); color: var(--ink); }
+      .mrow .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mrow .s { text-align: right; color: var(--muted); }
+      .mock-main::after {
+        content: "";
+        position: absolute;
+        left: 0; right: 0; height: 40px;
+        background: linear-gradient(180deg, transparent, rgba(217, 31, 43, 0.055), transparent);
+        animation: scanline 4.8s linear infinite;
+        pointer-events: none;
+      }
+      .mock-prev { border-left: 1px solid var(--line); background: #fcfbfa; padding: 9px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .mock-prev-title { font-weight: 700; font-size: 9.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mock-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+      .mchip { font-family: var(--mono); font-size: 8px; padding: 1px 5px; border-radius: 999px; background: var(--red-soft); color: var(--red-dark); border: 1px solid rgba(217, 31, 43, 0.18); }
+      .mchip.g { background: rgba(15, 138, 106, 0.09); color: var(--teal); border-color: rgba(15, 138, 106, 0.2); }
+      .mock-code {
+        font-family: var(--mono);
+        font-size: 8.6px;
+        line-height: 1.65;
+        color: #4a4a4a;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 7px;
+        overflow: hidden;
+        flex: 1;
+      }
+      .mock-code .k { color: var(--red-dark); }
+      .mock-code .c { color: #9a958d; }
+      .mock-code .cursor { display: inline-block; width: 5px; height: 10px; background: var(--red); vertical-align: -1px; animation: blink 1.1s steps(1) infinite; }
+      .float-chip {
+        position: absolute;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 7px 10px;
+        font-size: 11.5px;
+        font-weight: 620;
+        box-shadow: var(--shadow-sm);
+        backdrop-filter: blur(8px);
+        animation: floaty 5.5s ease-in-out infinite;
+        white-space: nowrap;
+      }
+      .float-chip svg { width: 14px; height: 14px; color: var(--red); }
+      .float-chip.c1 { top: -22px; right: 16px; }
+      .float-chip.c2 { bottom: -18px; left: 16px; animation-delay: -2.2s; }
+
+      /* ---------- real app screenshots ---------- */
+      .app-shot {
+        margin: 0;
+        position: relative;
+        z-index: 1;
+        border-radius: 16px;
+        border: 1px solid var(--line-strong);
+        background: var(--surface);
+        overflow: hidden;
+        box-shadow: var(--shadow-lg);
+        transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+        transition: transform 0.25s ease-out;
+        will-change: transform;
+      }
+      .app-shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      .float-chip { z-index: 4; }
+      .show-shot {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+      @media (max-width: 640px) {
+        .hero { padding-bottom: 62px; }
+        .float-chip.c1 { top: -16px; right: 8px; font-size: 10.5px; padding: 5px 8px; }
+        .float-chip.c2 { bottom: -16px; left: 8px; font-size: 10.5px; padding: 5px 8px; }
+      }
+
+      /* ---------- ticker ---------- */
+      .ticker {
+        border-top: 1px solid var(--line);
+        border-bottom: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.55);
+        overflow: hidden;
+        padding: 12px 0;
+        display: flex;
+        gap: 0;
+      }
+      .ticker-track {
+        display: flex;
+        gap: 34px;
+        align-items: center;
+        white-space: nowrap;
+        animation: marquee 28s linear infinite;
+        padding-right: 34px;
+        flex: none;
+      }
+      .ticker span {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .ticker span i { width: 5px; height: 5px; border-radius: 50%; background: var(--red); opacity: 0.7; }
+
+      /* ---------- sections ---------- */
+      section { position: relative; }
+      .section { padding: 84px 0 20px; }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--red-dark);
+        margin-bottom: 12px;
+        font-weight: 600;
+      }
+      .eyebrow::before { content: ""; width: 18px; height: 1px; background: var(--red); opacity: 0.6; }
+      .section h2 {
+        margin: 0 0 12px;
+        font-size: clamp(28px, 3.4vw, 42px);
+        line-height: 1.08;
+        letter-spacing: -0.035em;
+        font-weight: 760;
+      }
+      .section-sub { margin: 0 0 36px; color: var(--muted); font-size: 16px; max-width: 38rem; }
+
+      /* ---------- stats ---------- */
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 12px;
+        padding: 34px 0 0;
+      }
+      .stat {
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px 18px 16px;
+        transition: border-color 0.2s, transform 0.2s;
+      }
+      .stat:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+      .stat b { display: block; font-size: 28px; letter-spacing: -0.03em; font-weight: 760; line-height: 1.1; }
+      .stat b em { font-style: normal; color: var(--red); }
+      .stat span { font-size: 12.5px; color: var(--muted); }
+
+      /* ---------- bento features ---------- */
+      .bento {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+      .card {
+        position: relative;
+        background: rgba(255, 255, 255, 0.86);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 22px;
+        overflow: hidden;
+        transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+      }
+      .card::before {
+        content: "";
+        position: absolute;
+        width: 230px; height: 230px;
+        top: var(--my, -120px); left: var(--mx, -120px);
+        background: radial-gradient(closest-side, rgba(217, 31, 43, 0.12), transparent);
+        opacity: 0;
+        transition: opacity 0.25s;
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+      }
+      .card:hover { transform: translateY(-4px); border-color: rgba(217, 31, 43, 0.26); box-shadow: 0 18px 42px -22px rgba(20, 20, 20, 0.28); }
+      .card:hover::before { opacity: 1; }
+      .card.wide { grid-column: span 2; }
+      .card-ico {
+        width: 38px; height: 38px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 11px;
+        background: var(--red-soft);
+        color: var(--red-dark);
+        margin-bottom: 14px;
+        border: 1px solid rgba(217, 31, 43, 0.14);
+      }
+      .card-ico svg { width: 19px; height: 19px; }
+      .card h3 { margin: 0 0 7px; font-size: 16px; letter-spacing: -0.015em; font-weight: 680; }
+      .card p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+      .card-visual { margin-top: 18px; }
+      .fs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      .fs-chips span {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        color: var(--ink-2);
+        transition: transform 0.15s, border-color 0.15s, background 0.15s;
+      }
+      .card:hover .fs-chips span { border-color: rgba(217, 31, 43, 0.2); }
+      .fs-chips span:hover { transform: translateY(-2px); background: #fff; border-color: var(--red); color: var(--red-dark); }
+      .mini-bars { display: flex; align-items: flex-end; gap: 5px; height: 58px; margin-top: 16px; }
+      .mini-bars i {
+        flex: 1;
+        border-radius: 4px 4px 2px 2px;
+        background: linear-gradient(180deg, rgba(217, 31, 43, 0.7), rgba(217, 31, 43, 0.18));
+        transform-origin: bottom;
+        animation: bar 2.8s ease-in-out infinite alternate;
+      }
+      .mini-bars i:nth-child(2) { animation-delay: -0.4s; opacity: 0.8; }
+      .mini-bars i:nth-child(3) { animation-delay: -0.9s; opacity: 0.65; }
+      .mini-bars i:nth-child(4) { animation-delay: -1.3s; opacity: 0.85; }
+      .mini-bars i:nth-child(5) { animation-delay: -1.8s; opacity: 0.55; }
+      .mini-bars i:nth-child(6) { animation-delay: -2.1s; opacity: 0.75; }
+      .mini-bars i:nth-child(7) { animation-delay: -2.5s; opacity: 0.6; }
+      .terminal-line {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        background: var(--code-bg);
+        color: #e9e5dd;
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin-top: 16px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .terminal-line .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); animation: blink 1.6s steps(1) infinite; flex: none; }
+      .terminal-line .arg { color: #9be2c1; }
+      .lock-row { display: flex; gap: 8px; margin-top: 16px; }
+      .lock {
+        flex: 1;
+        display: flex; align-items: center; gap: 7px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 8px 9px;
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+        background: var(--bg);
+      }
+      .lock svg { width: 13px; height: 13px; color: var(--teal); flex: none; }
+
+      /* ---------- showcase tabs ---------- */
+      .showcase-card {
+        background: rgba(255, 255, 255, 0.86);
+        border: 1px solid var(--line);
+        border-radius: 22px;
+        padding: 14px;
+        box-shadow: var(--shadow-sm);
+      }
+      .show-tabs {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        padding: 4px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 12px;
+      }
+      .show-tab {
+        border: 0;
+        background: transparent;
+        padding: 8px 14px;
+        border-radius: 9px;
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 600;
+        transition: background 0.16s, color 0.16s;
+      }
+      .show-tab:hover { color: var(--ink); background: rgba(20, 20, 20, 0.04); }
+      .show-tab.on { background: var(--ink); color: #fff; }
+      .show-panel { display: none; animation: panelin 0.35s ease both; }
+      .show-panel.on { display: block; }
+      .show-panel .mock-body { grid-template-columns: 118px minmax(0, 1fr) 132px; }
+      .tag-row { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+      .score {
+        display: inline-flex; align-items: center;
+        font-family: var(--mono); font-size: 9px;
+        padding: 1px 6px; border-radius: 999px;
+        background: rgba(194, 122, 18, 0.12); color: #8a5609; border: 1px solid rgba(194, 122, 18, 0.22);
+      }
+      .score.hi { background: var(--red-soft); color: var(--red-dark); border-color: rgba(217, 31, 43, 0.2); }
+
+      /* ---------- workflow ---------- */
+      .steps {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 12px;
+        counter-reset: step;
+      }
+      .step {
+        position: relative;
+        background: rgba(255, 255, 255, 0.8);
+        border: 1px solid var(--line);
+        border-radius: 15px;
+        padding: 18px 16px;
+        transition: transform 0.2s, border-color 0.2s;
+      }
+      .step:hover { transform: translateY(-3px); border-color: rgba(217, 31, 43, 0.28); }
+      .step-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px; height: 26px;
+        border-radius: 8px;
+        background: var(--ink);
+        color: #fff;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        font-weight: 700;
+        margin-bottom: 12px;
+      }
+      .step h3 { margin: 0 0 5px; font-size: 14px; font-weight: 670; }
+      .step p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+      .step::after {
+        content: "";
+        position: absolute;
+        top: 31px; right: -12px;
+        width: 12px; height: 1px;
+        background: var(--line-strong);
+      }
+      .step:last-child::after { display: none; }
+
+      /* ---------- MCP ---------- */
+      .mcp-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.02fr);
+        gap: 34px;
+        align-items: center;
+      }
+      .agent-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 2px 0 22px; }
+      .agent-list span {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        padding: 5px 9px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.75);
+        color: var(--ink-2);
+      }
+      .mcp-points { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+      .mcp-points li { display: flex; gap: 10px; font-size: 14px; color: var(--muted); align-items: flex-start; }
+      .mcp-points li svg { width: 17px; height: 17px; color: var(--teal); flex: none; margin-top: 2px; }
+      .code-card {
+        background: var(--code-bg);
+        color: var(--code-ink);
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: var(--shadow-lg);
+        overflow: hidden;
+      }
+      .code-head {
+        display: flex; align-items: center; gap: 8px;
+        padding: 11px 14px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: #a8a39a;
+      }
+      .code-head .dots { display: flex; gap: 5px; margin-right: 6px; }
+      .code-head .dots i { width: 8px; height: 8px; border-radius: 50%; background: #3a3a3a; display: block; }
+      .code-head .dots i:first-child { background: var(--red); }
+      .copy-btn {
+        margin-left: auto;
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #ded9d0;
+        border-radius: 7px;
+        padding: 4px 9px;
+        font-size: 11px;
+        cursor: pointer;
+        transition: background 0.16s, color 0.16s;
+      }
+      .copy-btn:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+      .code-card pre {
+        margin: 0;
+        padding: 16px 16px 18px;
+        overflow: auto;
+        font-family: var(--mono);
+        font-size: 12.2px;
+        line-height: 1.7;
+        color: #ece8e0;
+      }
+      .code-card .tok-k { color: #ff9a7a; }
+      .code-card .tok-s { color: #9be2c1; }
+      .code-card .tok-c { color: #8e8980; }
+
+      /* ---------- install ---------- */
+      .install-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      .install-card {
+        background: rgba(255, 255, 255, 0.86);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .install-head { display: flex; align-items: center; gap: 10px; }
+      .install-head .card-ico { margin: 0; width: 34px; height: 34px; border-radius: 10px; }
+      .install-head h3 { margin: 0; font-size: 16px; font-weight: 680; }
+      .install-head span { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); border: 1px solid var(--line); padding: 2px 8px; border-radius: 999px; background: var(--bg); }
+      .cmd {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: var(--code-bg);
+        color: #ece8e0;
+        border-radius: 11px;
+        padding: 10px 11px 10px 13px;
+        font-family: var(--mono);
+        font-size: 11.8px;
+        overflow: hidden;
+      }
+      .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: pre; scrollbar-width: none; }
+      .cmd code::-webkit-scrollbar { display: none; }
+      .install-note { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+      .install-note code {
+        font-family: var(--mono);
+        font-size: 11.4px;
+        background: rgba(20, 20, 20, 0.05);
+        border-radius: 5px;
+        padding: 1px 5px;
+        color: var(--ink-2);
+      }
+
+      /* ---------- CTA ---------- */
+      .cta {
+        margin-top: 76px;
+        background: linear-gradient(145deg, #1a1a1a, #111);
+        color: #f7f4ef;
+        border-radius: 26px;
+        padding: 46px 42px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 26px;
+        position: relative;
+        overflow: hidden;
+        box-shadow: var(--shadow-lg);
+      }
+      .cta::before {
+        content: "";
+        position: absolute;
+        inset: -40% -10% auto auto;
+        width: 520px; height: 520px;
+        background: radial-gradient(closest-side, rgba(217, 31, 43, 0.4), transparent 70%);
+        pointer-events: none;
+      }
+      .cta h2 { margin: 0 0 8px; font-size: clamp(24px, 3vw, 34px); letter-spacing: -0.03em; line-height: 1.1; }
+      .cta p { margin: 0; color: #b9b4ac; font-size: 14.5px; max-width: 34rem; }
+      .cta-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 10px; position: relative; }
+      .cta .btn { border-color: rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.06); color: #fff; box-shadow: none; }
+      .cta .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.3); }
+      .cta .btn-primary { background: linear-gradient(180deg, #e22733, var(--red)); border-color: #b91b26; }
+
+      /* ---------- footer ---------- */
+      footer {
+        margin-top: 56px;
+        border-top: 1px solid var(--line);
+        padding: 26px 0 36px;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px 18px;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      footer .brand { font-size: 14px; color: var(--ink); }
+      footer .brand img { width: 22px; height: 22px; }
+      footer .spacer { flex: 1; }
+      footer a { text-decoration: none; padding: 3px 0; border-bottom: 1px solid transparent; transition: color 0.15s, border-color 0.15s; }
+      footer a:hover { color: var(--ink); border-bottom-color: var(--line-strong); }
+
+      /* ---------- reveal ---------- */
+      .reveal { opacity: 0; transform: translateY(20px); transition: opacity 0.7s cubic-bezier(0.22, 0.61, 0.36, 1), transform 0.7s cubic-bezier(0.22, 0.61, 0.36, 1); }
+      .reveal.in { opacity: 1; transform: none; }
+      .reveal.d1 { transition-delay: 0.06s; }
+      .reveal.d2 { transition-delay: 0.12s; }
+      .reveal.d3 { transition-delay: 0.18s; }
+
+      /* ---------- keyframes ---------- */
+      @keyframes pulse {
+        0% { box-shadow: 0 0 0 0 rgba(217, 31, 43, 0.42); }
+        70% { box-shadow: 0 0 0 8px rgba(217, 31, 43, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(217, 31, 43, 0); }
+      }
+      @keyframes drift {
+        0% { transform: translate3d(0, 0, 0) scale(1); }
+        100% { transform: translate3d(-34px, 46px, 0) scale(1.12); }
+      }
+      @keyframes breathe {
+        0%, 100% { opacity: 0.72; transform: scale(1); }
+        50% { opacity: 1; transform: scale(1.05); }
+      }
+      @keyframes floaty {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-8px); }
+      }
+      @keyframes scanbar {
+        0% { width: 18%; transform: translateX(0); }
+        50% { width: 54%; transform: translateX(60%); }
+        100% { width: 18%; transform: translateX(0); }
+      }
+      @keyframes scanline {
+        0% { top: -40px; }
+        100% { top: 100%; }
+      }
+      @keyframes rowin {
+        from { opacity: 0; transform: translateY(5px); }
+        to { opacity: 1; transform: none; }
+      }
+      @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+      @keyframes marquee {
+        from { transform: translateX(0); }
+        to { transform: translateX(-100%); }
+      }
+      @keyframes bar {
+        from { transform: scaleY(0.45); }
+        to { transform: scaleY(1); }
+      }
+      @keyframes panelin {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: none; }
+      }
+
+      /* ---------- responsive ---------- */
+      @media (max-width: 1000px) {
+        .hero { grid-template-columns: 1fr; gap: 54px; padding-top: 52px; }
+        .mock-wrap { max-width: 640px; }
+        .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .card.wide { grid-column: span 2; }
+        .steps { grid-template-columns: repeat(3, 1fr); }
+        .step::after { display: none; }
+        .mcp-grid { grid-template-columns: 1fr; gap: 30px; }
+      }
+      @media (max-width: 820px) {
+        .nav-links {
+          position: absolute;
+          top: 64px; left: 4vw; right: 4vw;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 2px;
+          background: rgba(255, 255, 255, 0.97);
+          border: 1px solid var(--line);
+          border-radius: 14px;
+          padding: 8px;
+          box-shadow: var(--shadow-lg);
+          opacity: 0;
+          transform: translateY(-8px);
+          pointer-events: none;
+          transition: opacity 0.18s, transform 0.18s;
+          margin: 0;
+        }
+        .nav-links.open { opacity: 1; transform: none; pointer-events: auto; }
+        .nav-links a { padding: 10px 12px; font-size: 14.5px; }
+        .menu-btn { display: inline-flex; }
+        .nav-version { display: none; }
+        .stats { grid-template-columns: repeat(2, 1fr); }
+        .install-grid { grid-template-columns: 1fr; }
+        .cta { padding: 34px 26px; }
+        .cta-actions { margin-left: 0; }
+      }
+      @media (max-width: 640px) {
+        .section { padding-top: 64px; }
+        .hero { padding: 44px 0 40px; }
+        .hero-actions .btn { flex: 1 1 auto; }
+        .mock-body { grid-template-columns: 96px minmax(0, 1fr); }
+        .mock-prev { display: none; }
+        .mock-side { padding: 7px 6px; }
+        .float-chip.c2 { left: -8px; }
+        .float-chip.c1 { right: 6px; }
+        .bento { grid-template-columns: 1fr; }
+        .card.wide { grid-column: auto; }
+        .steps { grid-template-columns: 1fr 1fr; }
+        .cta { padding: 28px 22px; border-radius: 20px; }
+        .show-tabs { flex-wrap: nowrap; overflow-x: auto; }
+        .show-tab { white-space: nowrap; }
+        .show-panel .mock-body { grid-template-columns: 1fr; }
+        .show-panel .mock-side { display: none; }
+      }
+      @media (max-width: 420px) {
+        .steps { grid-template-columns: 1fr; }
+        .stats { grid-template-columns: 1fr; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.001ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.001ms !important;
+          scroll-behavior: auto !important;
+        }
+        .reveal { opacity: 1; transform: none; }
       }
     </style>
   </head>
   <body>
-    <div class="wrap">
-      <header>
-        <img class="logo" src="icon.png" alt="Forlite logo" />
-        <div class="brand-block">
-          <div class="brand">Forlite</div>
-          <div class="tagline">Light | Fast | MCP</div>
-        </div>
-        <div class="tag" id="version-tag">Linux x86_64</div>
-      </header>
+    <div class="bg" aria-hidden="true">
+      <div class="orb a"></div>
+      <div class="orb b"></div>
+    </div>
 
-      <section class="hero">
-        <img class="hero-logo" src="icon.png" alt="Forlite logo" />
+    <header class="nav" id="nav">
+      <div class="wrap nav-inner">
+        <a class="brand" href="#top" aria-label="Forlite home">
+          <img src="icon.png" alt="" />
+          <span>Forlite</span>
+        </a>
+        <nav class="nav-links" id="nav-links" aria-label="Main navigation">
+          <a href="#features">Features</a>
+          <a href="#showcase">Workbench</a>
+          <a href="#workflow">Workflow</a>
+          <a href="#mcp">MCP</a>
+          <a href="#install">Install</a>
+        </nav>
+        <div class="nav-actions">
+          <span class="nav-version" id="version-tag">v0.1.3 · Linux + Windows</span>
+          <a class="btn btn-sm btn-primary" href="#install">Download</a>
+          <button class="menu-btn" id="menu-btn" aria-label="Open menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="wrap hero">
         <div class="hero-copy">
-          <h1>Lightweight disk forensics, local-first.</h1>
-          <p class="lead">
+          <div class="hero-badge reveal in">
+            <span class="pulse"></span>
+            Local-first · Native Rust · MCP-ready
+          </div>
+          <h1 class="reveal in">Disk forensics,<br /><span class="grad">light and fast.</span></h1>
+          <p class="lead reveal in">
             Open a case, index evidence disk images, and inspect their contents without a JVM or
-            external search server. Native Rust readers, SQLite + FTS5 search, timeline, artifacts,
-            triage, reports, and an MCP bridge for AI agents.
+            external search server. Native readers, SQLite + FTS5 search, timeline, artifacts,
+            triage, reports — and an MCP bridge for AI agents.
           </p>
-          <div class="actions">
+          <div class="hero-actions reveal in">
             <a class="btn btn-primary" id="download-appimage" href="https://github.com/andry968/forlite/releases/latest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
               Download AppImage
             </a>
             <a class="btn" id="download-deb" href="https://github.com/andry968/forlite/releases/latest">
               Download .deb
             </a>
-            <a class="btn" href="https://github.com/andry968/forlite">GitHub repository</a>
+            <a class="btn" id="download-windows" href="https://github.com/andry968/forlite/releases/latest">
+              Windows installer
+            </a>
+            <a class="btn" id="download-windows-portable" href="https://github.com/andry968/forlite/releases/latest">
+              Portable zip
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/andry968/forlite">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 016 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3z"/></svg>
+              GitHub
+            </a>
           </div>
-          <div class="meta" id="release-meta">Latest stable release · Linux x86_64 · web mode via ./run.sh</div>
+          <div class="hero-meta" id="release-meta">
+            Latest stable release · Linux x86_64 · Windows 11 x64 · web mode via ./run.sh
+          </div>
+          <div class="trust-row reveal in">
+            <span class="trust-pill"><i></i> Evidence stays read-only</span>
+            <span class="trust-pill"><i></i> Binds to 127.0.0.1</span>
+            <span class="trust-pill"><i></i> No telemetry</span>
+            <span class="trust-pill"><i></i> GPL-3.0-only</span>
+          </div>
+        </div>
+
+        <div class="mock-wrap reveal in" id="mock-wrap">
+          <div class="mock-glow"></div>
+          <div class="float-chip c1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+            Native Rust readers
+          </div>
+          <div class="float-chip c2">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            Local &amp; private
+          </div>
+          <figure class="app-shot" id="mock">
+            <img
+              src="shot-timeline.webp"
+              width="1400"
+              height="900"
+              alt="Forlite Timeline view with a selected file and its preview panel"
+            />
+          </figure>
         </div>
       </section>
 
-      <section class="grid">
-        <div class="card">
-          <h2>Native readers</h2>
-          <p>Raw, IMG, DD, VDI, VMDK, QCOW2; ext2/3/4, NTFS, FAT, exFAT, SquashFS, CPIO; LVM2 and LUKS1/2 unlock in memory.</p>
+      <div class="ticker" aria-hidden="true">
+        <div class="ticker-track">
+          <span><i></i> ext2 / ext3 / ext4</span>
+          <span><i></i> NTFS</span>
+          <span><i></i> FAT / exFAT</span>
+          <span><i></i> SquashFS</span>
+          <span><i></i> CPIO</span>
+          <span><i></i> LVM2</span>
+          <span><i></i> LUKS1 / LUKS2</span>
+          <span><i></i> Raw / IMG / DD</span>
+          <span><i></i> VDI / VMDK / QCOW2</span>
+          <span><i></i> SQLite + FTS5</span>
+          <span><i></i> MCP bridge</span>
         </div>
-        <div class="card">
-          <h2>Case workspace</h2>
-          <p>Case-first landing, multiple evidence sources, file/content search, overview dashboard, timeline list and cluster.</p>
+        <div class="ticker-track">
+          <span><i></i> ext2 / ext3 / ext4</span>
+          <span><i></i> NTFS</span>
+          <span><i></i> FAT / exFAT</span>
+          <span><i></i> SquashFS</span>
+          <span><i></i> CPIO</span>
+          <span><i></i> LVM2</span>
+          <span><i></i> LUKS1 / LUKS2</span>
+          <span><i></i> Raw / IMG / DD</span>
+          <span><i></i> VDI / VMDK / QCOW2</span>
+          <span><i></i> SQLite + FTS5</span>
+          <span><i></i> MCP bridge</span>
         </div>
-        <div class="card">
-          <h2>Artifacts &amp; triage</h2>
-          <p>Email (EML/MBOX), browser history, deleted and carved files, extension mismatch, encryption signals, interesting files.</p>
-        </div>
-        <div class="card">
-          <h2>Reports &amp; MCP</h2>
-          <p>Markdown, HTML, and JSON reports. Connect AI agents through forlite-mcp while evidence stays read-only.</p>
-        </div>
-        <div class="card">
-          <h2>Desktop app</h2>
-          <p>Tauri v2 wrapper with a bundled local server, bundled forlite-mcp, single instance, and signed AppImage updates.</p>
-        </div>
-        <div class="card">
-          <h2>Local &amp; private</h2>
-          <p>Binds to 127.0.0.1 with a session token. No telemetry, no cloud; only the explicit update check uses the network.</p>
+      </div>
+
+      <section class="wrap" aria-label="Highlights">
+        <div class="stats">
+          <div class="stat reveal"><b data-count="8">0</b><span>filesystem readers built in</span></div>
+          <div class="stat reveal d1"><b data-count="7">0</b><span>disk &amp; container formats</span></div>
+          <div class="stat reveal d2"><b data-count="13">0</b><span>MCP tools for AI agents</span></div>
+          <div class="stat reveal d3"><b><em>0</em></b><span>telemetry, cloud, or external DB</span></div>
         </div>
       </section>
 
-      <section class="install">
-        <h2>Install on Debian / Ubuntu</h2>
-        <pre><code>sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
-sudo apt install ./Forlite_0.1.2_amd64.deb</code></pre>
-        <p class="meta">
-          The AppImage also needs system WebKitGTK/GTK libraries (they are not bundled). Web mode is
-          still available with <code>./run.sh</code>.
-        </p>
+      <section class="section" id="features">
+        <div class="wrap">
+          <div class="eyebrow reveal">Built for the whole case</div>
+          <h2 class="reveal">Everything you need.<br />Nothing you don't.</h2>
+          <p class="section-sub reveal">A focused workbench that reads evidence natively, searches instantly, and keeps every finding connected to the file behind it.</p>
+          <div class="bento">
+            <article class="card wide reveal">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg>
+              </div>
+              <h3>Native readers</h3>
+              <p>Raw, IMG, DD, VDI, VMDK, and QCOW2 images. ext2/3/4, NTFS, FAT, exFAT, SquashFS, and CPIO filesystems. LVM2 and LUKS1/2 unlock in memory — no conversion step.</p>
+              <div class="fs-chips card-visual">
+                <span>ext4</span><span>NTFS</span><span>FAT32</span><span>exFAT</span><span>SquashFS</span><span>CPIO</span><span>LUKS2</span><span>VMDK</span><span>QCOW2</span><span>VDI</span>
+              </div>
+            </article>
+
+            <article class="card reveal d1">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+              </div>
+              <h3>Case workspace</h3>
+              <p>Start from a case, add multiple evidence sources, then jump between Main, Overview, Timeline, Artifacts, Triage, and Report with one click or a shortcut.</p>
+            </article>
+
+            <article class="card reveal">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              </div>
+              <h3>Instant search</h3>
+              <p>File names, FTS5 content search, and raw byte scans across every source. Results stay linked to the preview panel as you move.</p>
+              <div class="mini-bars card-visual" aria-hidden="true">
+                <i style="height:34%"></i><i style="height:58%"></i><i style="height:46%"></i><i style="height:82%"></i><i style="height:64%"></i><i style="height:95%"></i><i style="height:52%"></i>
+              </div>
+            </article>
+
+            <article class="card reveal d1">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="19" cy="17" r="2.5"/><path d="M17.5 15.5L16 14"/></svg>
+              </div>
+              <h3>Artifacts &amp; triage</h3>
+              <p>Email (EML/MBOX), browser history, downloads and bookmarks, deleted files, carved signatures, extension mismatch, encryption signals, and interesting-file rules.</p>
+            </article>
+
+            <article class="card reveal d2">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v5h5M6 3h9l5 5v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M8 13h8M8 17h5"/></svg>
+              </div>
+              <h3>Reports &amp; MCP</h3>
+              <p>Interactive report view plus Markdown, HTML, and JSON export. Connect AI agents through <span class="mono">forlite-mcp</span> while evidence stays read-only.</p>
+            </article>
+
+            <article class="card reveal">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              </div>
+              <h3>Desktop app</h3>
+              <p>Tauri v2 wrapper with a bundled local server and bundled <span class="mono">forlite-mcp</span>, single instance, and signed updates. Linux x86_64 and Windows 11 x64.</p>
+              <div class="lock-row card-visual">
+                <span class="lock">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
+                  read-only
+                </span>
+                <span class="lock">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  local-only
+                </span>
+              </div>
+            </article>
+
+            <article class="card reveal d1">
+              <div class="card-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+              </div>
+              <h3>Local &amp; private</h3>
+              <p>The server binds to 127.0.0.1 with a session token. No telemetry, no cloud — only the explicit update check uses the network. Evidence files are never modified.</p>
+              <div class="terminal-line card-visual" aria-hidden="true">
+                <span class="dot"></span>
+                <span>forlite-server</span>
+                <span class="arg">--local · 127.0.0.1</span>
+              </div>
+            </article>
+          </div>
+        </div>
       </section>
 
-      <footer>
-        <span>Forlite · GPL-3.0-only</span>
-        <a href="https://github.com/andry968/forlite">github.com/andry968/forlite</a>
-        <a href="latest.json">latest.json</a>
-      </footer>
-    </div>
+      <section class="section" id="showcase">
+        <div class="wrap">
+          <div class="eyebrow reveal">Inside the workbench</div>
+          <h2 class="reveal">One case. Every view in sync.</h2>
+          <p class="section-sub reveal">Real screens from the app: the row you select stays highlighted across Timeline, Artifacts, Triage, and Report — and the preview follows without losing your place.</p>
+          <div class="showcase-card reveal">
+            <div class="show-tabs" role="tablist" aria-label="Workbench views">
+              <button class="show-tab on" data-panel="timeline" role="tab" aria-selected="true">Timeline</button>
+              <button class="show-tab" data-panel="overview" role="tab" aria-selected="false">Overview</button>
+              <button class="show-tab" data-panel="artifacts" role="tab" aria-selected="false">Artifacts</button>
+              <button class="show-tab" data-panel="report" role="tab" aria-selected="false">Report</button>
+            </div>
+
+            <div class="show-panel on" data-panel="timeline" role="tabpanel">
+              <img class="show-shot" src="shot-timeline.webp" width="1400" height="900" alt="Timeline list with a file selected and preview panel open" />
+            </div>
+            <div class="show-panel" data-panel="overview" role="tabpanel">
+              <img class="show-shot" src="shot-overview.webp" width="1400" height="900" alt="Overview dashboard with activity timeline, file types, and volumes" />
+            </div>
+            <div class="show-panel" data-panel="artifacts" role="tabpanel">
+              <img class="show-shot" src="shot-artifacts.webp" width="1400" height="900" alt="Artifacts Deleted list with hex preview of a deleted file" />
+            </div>
+            <div class="show-panel" data-panel="report" role="tabpanel">
+              <img class="show-shot" src="shot-report.webp" width="1400" height="900" alt="Interactive case report with totals, sources, timeline, and triage flags" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="workflow">
+        <div class="wrap">
+          <div class="eyebrow reveal">From image to insight</div>
+          <h2 class="reveal">A short path to answers.</h2>
+          <p class="section-sub reveal">No import wizard, no external database service. Open the image and start looking.</p>
+          <div class="steps">
+            <div class="step reveal">
+              <span class="step-num">1</span>
+              <h3>Add evidence</h3>
+              <p>Pick a disk image or folder. Each source stays read-only and separate from the case database.</p>
+            </div>
+            <div class="step reveal d1">
+              <span class="step-num">2</span>
+              <h3>Index natively</h3>
+              <p>Rust readers walk the filesystem. LUKS volumes unlock in memory when you have the passphrase.</p>
+            </div>
+            <div class="step reveal d2">
+              <span class="step-num">3</span>
+              <h3>Explore &amp; search</h3>
+              <p>Browse the tree, run name or content search, and scan the timeline list or event cluster.</p>
+            </div>
+            <div class="step reveal d1">
+              <span class="step-num">4</span>
+              <h3>Triage &amp; annotate</h3>
+              <p>Review flags, artifacts, deleted files, and carved content. Add tags and analyst notes as you go.</p>
+            </div>
+            <div class="step reveal">
+              <span class="step-num">5</span>
+              <h3>Report or ask</h3>
+              <p>Export Markdown, HTML, or JSON — or let your AI agent inspect the active case over MCP.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="mcp">
+        <div class="wrap mcp-grid">
+          <div>
+            <div class="eyebrow reveal">MCP bridge</div>
+            <h2 class="reveal">Bring your own AI agent.</h2>
+            <p class="section-sub reveal" style="margin-bottom:20px">
+              <span class="mono">forlite-mcp</span> is a stdio MCP server that connects to the local Forlite server. It exposes 13 tools, 3 resources, and 3 prompts for the active case.
+            </p>
+            <div class="agent-list reveal">
+              <span>Claude Code</span><span>Claude Desktop</span><span>Cursor</span><span>Codex</span><span>OpenCode</span><span>hermes-agent</span><span>pi</span>
+            </div>
+            <ul class="mcp-points reveal d1">
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                Evidence inspection stays read-only; annotation tools can add tags and notes.
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                Requests authenticate with a token header to the local server.
+              </li>
+              <li>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                The MCP tab detects harnesses, backs up configs, and connects or disconnects clients.
+              </li>
+            </ul>
+          </div>
+          <div class="code-card reveal d1">
+            <div class="code-head">
+              <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              MCP server · stdio
+              <button class="copy-btn" data-copy="mcp-config">Copy JSON</button>
+            </div>
+            <pre><code id="mcp-config">{
+  <span class="tok-k">"mcpServers"</span>: {
+    <span class="tok-k">"forlite"</span>: {
+      <span class="tok-k">"command"</span>: <span class="tok-s">"forlite-mcp"</span>,
+      <span class="tok-k">"args"</span>: [],
+      <span class="tok-k">"env"</span>: {
+        <span class="tok-k">"FORLITE_STATE_FILE"</span>: <span class="tok-s">"active.json"</span>
+      }
+    }
+  }
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="install">
+        <div class="wrap">
+          <div class="eyebrow reveal">Install</div>
+          <h2 class="reveal">Pick your platform.</h2>
+          <p class="section-sub reveal">Linux x86_64 and Windows 11 x64. Web mode is also available with <span class="mono">./run.sh</span>.</p>
+          <div class="install-grid">
+            <div class="install-card reveal">
+              <div class="install-head">
+                <div class="card-ico">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                </div>
+                <h3>Debian / Ubuntu</h3>
+                <span>amd64</span>
+              </div>
+              <div class="cmd">
+                <code>sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
+sudo apt install ./Forlite_<span class="ver">0.1.3</span>_amd64.deb</code>
+                <button class="copy-btn" data-copy="linux-cmd">Copy</button>
+              </div>
+              <p class="install-note">
+                The AppImage also needs system WebKitGTK/GTK libraries (they are not bundled). Web mode is
+                still available with <code>./run.sh</code>.
+              </p>
+            </div>
+            <div class="install-card reveal d1">
+              <div class="install-head">
+                <div class="card-ico">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l8 2 8-2v13l-8 2-8-2V5z"/><path d="M11 7v13"/></svg>
+                </div>
+                <h3>Windows 11</h3>
+                <span>x64</span>
+              </div>
+              <div class="cmd">
+                <code>Forlite_<span class="ver">0.1.3</span>_x64-setup.exe
+Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
+                <button class="copy-btn" data-copy="win-cmd">Copy</button>
+              </div>
+              <p class="install-note">
+                The NSIS installer is per-user (no admin required, WebView2 built into Windows 11) and
+                supports signed updates. The portable zip contains <code>forlite-desktop.exe</code>,
+                <code>forlite-server.exe</code>, <code>forlite-mcp.exe</code>, and a <code>portable</code> marker;
+                cases and MCP state live in <code>data\</code> next to the app.
+              </p>
+            </div>
+          </div>
+
+          <div class="cta reveal">
+            <div>
+              <h2>Open a case. See the whole picture.</h2>
+              <p>Download the latest Forlite build for Linux or Windows, or run the web workbench from source.</p>
+            </div>
+            <div class="cta-actions">
+              <a class="btn btn-primary" href="https://github.com/andry968/forlite/releases/latest">Latest release</a>
+              <a class="btn" href="https://github.com/andry968/forlite">View on GitHub</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="wrap">
+      <a class="brand" href="#top"><img src="icon.png" alt="" /><span>Forlite</span></a>
+      <span>Light | Fast | MCP · GPL-3.0-only</span>
+      <span class="spacer"></span>
+      <a href="https://github.com/andry968/forlite">github.com/andry968/forlite</a>
+      <a href="latest.json">latest.json</a>
+    </footer>
 
     <script>
       (function () {
+        // ----- release manifest -----
         var appImage = document.getElementById("download-appimage");
         var deb = document.getElementById("download-deb");
+        var win = document.getElementById("download-windows");
+        var winPortable = document.getElementById("download-windows-portable");
         var tag = document.getElementById("version-tag");
         var meta = document.getElementById("release-meta");
         var releasesLatest = "https://github.com/andry968/forlite/releases/latest";
-        function setRelease(version, url) {
+        function setRelease(version, url, winUrl) {
           var clean = String(version || "").replace(/^v/, "");
           if (!clean) return;
-          tag.textContent = "v" + clean + " · Linux x86_64";
+          tag.textContent = "v" + clean + " · Linux + Windows";
+          var vers = document.querySelectorAll(".ver");
+          for (var i = 0; i < vers.length; i++) vers[i].textContent = clean;
           if (url) {
             appImage.href = url;
           } else {
@@ -230,8 +1409,21 @@ sudo apt install ./Forlite_0.1.2_amd64.deb</code></pre>
             "/Forlite_" +
             clean +
             "_amd64.deb";
+          win.href = winUrl
+            ? winUrl
+            : "https://github.com/andry968/forlite/releases/download/v" +
+              clean +
+              "/Forlite_" +
+              clean +
+              "_x64-setup.exe";
+          winPortable.href =
+            "https://github.com/andry968/forlite/releases/download/v" +
+            clean +
+            "/Forlite_" +
+            clean +
+            "_windows-x64-portable.zip";
           meta.textContent =
-            "Latest release v" + clean + " · Linux x86_64 · web mode via ./run.sh";
+            "Latest release v" + clean + " · Linux x86_64 · Windows 11 x64 · web mode via ./run.sh";
         }
         fetch("latest.json", { cache: "no-store" })
           .then(function (r) {
@@ -239,13 +1431,180 @@ sudo apt install ./Forlite_0.1.2_amd64.deb</code></pre>
             return r.json();
           })
           .then(function (j) {
-            var platform = j && j.platforms && j.platforms["linux-x86_64"];
-            setRelease(j && j.version, platform && platform.url);
+            var platforms = (j && j.platforms) || {};
+            var platform = platforms["linux-x86_64"];
+            var winPlatform = platforms["windows-x86_64"];
+            setRelease(j && j.version, platform && platform.url, winPlatform && winPlatform.url);
           })
           .catch(function () {
             appImage.href = releasesLatest;
             deb.href = releasesLatest;
+            win.href = releasesLatest;
+            winPortable.href = releasesLatest;
           });
+
+        // ----- nav state + mobile menu -----
+        var nav = document.getElementById("nav");
+        var onScroll = function () {
+          nav.classList.toggle("scrolled", window.scrollY > 8);
+        };
+        onScroll();
+        window.addEventListener("scroll", onScroll, { passive: true });
+
+        var menuBtn = document.getElementById("menu-btn");
+        var navLinks = document.getElementById("nav-links");
+        menuBtn.addEventListener("click", function () {
+          var open = navLinks.classList.toggle("open");
+          menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        });
+        navLinks.addEventListener("click", function (e) {
+          if (e.target && e.target.tagName === "A") {
+            navLinks.classList.remove("open");
+            menuBtn.setAttribute("aria-expanded", "false");
+          }
+        });
+
+        // ----- scroll reveal -----
+        var reveals = document.querySelectorAll(".reveal");
+        if ("IntersectionObserver" in window) {
+          var io = new IntersectionObserver(
+            function (entries) {
+              entries.forEach(function (entry) {
+                if (entry.isIntersecting) {
+                  entry.target.classList.add("in");
+                  io.unobserve(entry.target);
+                }
+              });
+            },
+            { threshold: 0.12, rootMargin: "0px 0px -6% 0px" }
+          );
+          reveals.forEach(function (el) {
+            if (!el.classList.contains("in")) io.observe(el);
+          });
+        } else {
+          reveals.forEach(function (el) {
+            el.classList.add("in");
+          });
+        }
+
+        // ----- count-up stats -----
+        var counters = document.querySelectorAll("[data-count]");
+        var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var runCount = function (el) {
+          var target = Number(el.getAttribute("data-count") || "0");
+          if (reduce) {
+            el.textContent = String(target);
+            return;
+          }
+          var start = performance.now();
+          var dur = 900;
+          var tick = function (now) {
+            var p = Math.min(1, (now - start) / dur);
+            var eased = 1 - Math.pow(1 - p, 3);
+            el.textContent = String(Math.round(target * eased));
+            if (p < 1) requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        };
+        if ("IntersectionObserver" in window) {
+          var cio = new IntersectionObserver(
+            function (entries) {
+              entries.forEach(function (entry) {
+                if (entry.isIntersecting) {
+                  runCount(entry.target);
+                  cio.unobserve(entry.target);
+                }
+              });
+            },
+            { threshold: 0.6 }
+          );
+          counters.forEach(function (el) {
+            cio.observe(el);
+          });
+        } else {
+          counters.forEach(runCount);
+        }
+
+        // ----- mock pointer tilt -----
+        var mockWrap = document.getElementById("mock-wrap");
+        var mock = document.getElementById("mock");
+        if (mockWrap && mock && !reduce) {
+          mockWrap.addEventListener("pointermove", function (e) {
+            var r = mock.getBoundingClientRect();
+            var px = (e.clientX - r.left) / r.width - 0.5;
+            var py = (e.clientY - r.top) / r.height - 0.5;
+            mock.style.setProperty("--ry", (px * 3.5).toFixed(2) + "deg");
+            mock.style.setProperty("--rx", (-py * 3.5).toFixed(2) + "deg");
+          });
+          mockWrap.addEventListener("pointerleave", function () {
+            mock.style.setProperty("--ry", "0deg");
+            mock.style.setProperty("--rx", "0deg");
+          });
+        }
+
+        // ----- feature card spotlight -----
+        var cards = document.querySelectorAll(".card");
+        cards.forEach(function (card) {
+          card.addEventListener("pointermove", function (e) {
+            var r = card.getBoundingClientRect();
+            card.style.setProperty("--mx", e.clientX - r.left + "px");
+            card.style.setProperty("--my", e.clientY - r.top + "px");
+          });
+        });
+
+        // ----- showcase tabs -----
+        var tabs = document.querySelectorAll(".show-tab");
+        var panels = document.querySelectorAll(".show-panel");
+        tabs.forEach(function (tab) {
+          tab.addEventListener("click", function () {
+            var id = tab.getAttribute("data-panel");
+            tabs.forEach(function (t) {
+              var on = t === tab;
+              t.classList.toggle("on", on);
+              t.setAttribute("aria-selected", on ? "true" : "false");
+            });
+            panels.forEach(function (p) {
+              p.classList.toggle("on", p.getAttribute("data-panel") === id);
+            });
+          });
+        });
+
+        // ----- copy buttons -----
+        function textOf(id) {
+          var el = document.getElementById(id);
+          return el ? el.innerText : "";
+        }
+        document.querySelectorAll(".copy-btn").forEach(function (btn) {
+          var orig = btn.textContent;
+          btn.addEventListener("click", function () {
+            var key = btn.getAttribute("data-copy");
+            var text;
+            if (key === "mcp-config") text = textOf("mcp-config");
+            else if (key === "linux-cmd") text = document.querySelector('[data-copy="linux-cmd"]').closest(".cmd").querySelector("code").innerText;
+            else text = document.querySelector('[data-copy="win-cmd"]').closest(".cmd").querySelector("code").innerText;
+            var done = function () {
+              btn.textContent = "Copied!";
+              setTimeout(function () {
+                btn.textContent = orig;
+              }, 1400);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(done, function () {});
+            } else {
+              var ta = document.createElement("textarea");
+              ta.value = text;
+              ta.style.position = "fixed";
+              ta.style.opacity = "0";
+              document.body.appendChild(ta);
+              ta.select();
+              try {
+                document.execCommand("copy");
+                done();
+              } catch (e) {}
+              ta.remove();
+            }
+          });
+        });
       })();
     </script>
   </body>

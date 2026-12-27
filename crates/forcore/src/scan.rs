@@ -4,7 +4,6 @@
 //! Setiap thread membaca chunk sendiri lewat pread, jadi tidak ada kontensi.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -104,7 +103,7 @@ pub fn scan(path: &Path, patterns: &[Vec<u8>], opts: &ScanOpts) -> Result<ScanRe
                 let mut buf = vec![0u8; want];
                 let mut got = 0usize;
                 while got < want {
-                    match file.read_at(&mut buf[got..], start + got as u64) {
+                    match crate::io::read_at(&file, &mut buf[got..], start + got as u64) {
                         Ok(0) => break,
                         Ok(n) => got += n,
                         Err(_) => break,

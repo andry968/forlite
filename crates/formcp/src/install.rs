@@ -56,9 +56,7 @@ pub struct InstallOutcome {
 }
 
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::paths::home_dir()
 }
 
 pub fn harness_ids() -> Vec<&'static str> {
@@ -160,6 +158,13 @@ fn binary_in_path(bins: &[&str]) -> bool {
             if p.is_file() {
                 return true;
             }
+            if cfg!(windows) {
+                for ext in ["exe", "cmd", "bat", "com"] {
+                    if dir.join(format!("{b}.{ext}")).is_file() {
+                        return true;
+                    }
+                }
+            }
         }
     }
     false
@@ -252,10 +257,15 @@ pub fn mcp_bin() -> String {
             }
         }
     }
+    let fallback = if cfg!(windows) {
+        "forlite-mcp.exe"
+    } else {
+        "forlite-mcp"
+    };
     if binary_in_path(&["forlite-mcp"]) {
-        return "forlite-mcp".to_string();
+        return fallback.to_string();
     }
-    "forlite-mcp".to_string()
+    fallback.to_string()
 }
 
 fn json_mcp_entry(state_file: &str) -> Value {
@@ -726,6 +736,25 @@ pub fn print_configs(state_file: &str) -> Vec<ConfigSnippet> {
             content: format!("mcp_servers:\n{}", hermes_block(state_file)),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn mcp_bin_uses_exe_extension_on_windows() {
+        let b = mcp_bin();
+        assert!(b.to_ascii_lowercase().ends_with(".exe"), "unexpected mcp bin: {b}");
+    }
+
+    #[test]
+    fn harness_configs_use_home() {
+        let home = Path::new(r"C:\Users\analyst");
+        let defs = defs(home);
+        assert!(defs.iter().any(|d| d.id == "cursor" && d.config_path.ends_with("mcp.json")));
+    }
 }
 
 pub fn print_config_text(state_file: &str) -> String {

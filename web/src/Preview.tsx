@@ -7,6 +7,7 @@ import {
   type Content,
   type DocumentView,
   type FileInfo,
+  type HashInfo,
   type MetadataReport,
   type Node,
   type Note,
@@ -27,12 +28,54 @@ import {
   u,
 } from "./util";
 import { Dropdown } from "./Dropdown";
+import { VirtualTable } from "./virtual";
 
 type Tab = "text" | "hex" | "metadata" | "strings" | "image" | "archive" | "document" | "email";
+
+// Alt + letter switches preview tabs, so Ctrl+Z/X/C/V stay free for editing and
+// copy and Ctrl+B keeps toggling the sidebar.
+const TAB_SHORTCUT: Record<Tab, { key: string; hint: string }> = {
+  text: { key: "KeyZ", hint: "Alt+Z" },
+  hex: { key: "KeyX", hint: "Alt+X" },
+  metadata: { key: "KeyC", hint: "Alt+C" },
+  strings: { key: "KeyV", hint: "Alt+V" },
+  image: { key: "KeyB", hint: "Alt+B" },
+  archive: { key: "KeyN", hint: "Alt+N" },
+  document: { key: "KeyM", hint: "Alt+M" },
+  email: { key: "Comma", hint: "Alt+," },
+};
 
 const META_MIN = u(72);
 const META_BODY_MIN = u(140);
 const META_KEY = "forlite.metaHeight";
+const TEXT_CHUNK = 64 * 1024;
+
+/** Render text previews in bounded chunks so huge files stay responsive. */
+function TextViewer({ text }: { text: string }) {
+  const [limit, setLimit] = useState(TEXT_CHUNK);
+  const shown = text.length > limit ? text.slice(0, limit) : text;
+  return (
+    <>
+      <pre className="textview">{shown}</pre>
+      {shown.length < text.length && (
+        <div className="pv-more">
+          <span className="muted small">
+            Showing {shown.length.toLocaleString()} of {text.length.toLocaleString()} characters
+          </span>
+          <button className="btn small" onClick={() => setLimit((v) => v + TEXT_CHUNK)}>
+            Show more
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+export type PreviewApi = {
+  focusNotes: () => void;
+  focusTags: () => void;
+  computeHash: () => void;
+};
 
 export function Preview({
   sel,
@@ -43,6 +86,7 @@ export function Preview({
   openMenu,
   onError,
   onNotesChanged,
+  apiRef,
 }: {
   sel: { node: Node; volumeId: number };
   content: Content | null;
@@ -52,12 +96,15 @@ export function Preview({
   openMenu: OpenMenu;
   onError: (msg: string) => void;
   onNotesChanged?: () => void;
+  apiRef?: { current: PreviewApi | null };
 }) {
   const n = content?.node ?? sel.node;
   const volumeId = sel.volumeId;
   const [tagInput, setTagInput] = useState("");
   const [tagOpen, setTagOpen] = useState(false);
   const tags = content?.tags ?? [];
+  const tagInputRef = useRef<HTMLInputElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [noteDraft, setNoteDraft] = useState("");
@@ -76,11 +123,12 @@ export function Preview({
 
   const [info, setInfo] = useState<FileInfo | null>(null);
   const [infoErr, setInfoErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("text");
-  const initialized = useRef(false);
+  const [userTab, setUserTab] = useState<Tab | null>(null);
+  const [forceText, setForceText] = useState(false);
 
   const [hashBusy, setHashBusy] = useState(false);
   const [hashesHidden, setHashesHidden] = useState(false);
+  const [computedHash, setComputedHash] = useState<HashInfo | null>(null);
 
   const [meta, setMeta] = useState<MetadataReport | null>(null);
   const [metaLoading, setMetaLoading] = useState(false);
@@ -128,13 +176,9 @@ export function Preview({
     };
   }, [volumeId, n.path]);
 
-  // Default tab once content arrives: text or hex as reported by backend.
-  useEffect(() => {
-    if (content && !initialized.current) {
-      initialized.current = true;
-      setTab(content.preview === "hex" ? "hex" : "text");
-    }
-  }, [content]);
+  // Default tab is derived from the preview kind before the first paint, so
+  // binary data never gets laid out as text while an effect is pending.
+  const tab: Tab = userTab ?? (content?.preview === "hex" ? "hex" : "text");
 
   // Metadata tab load (lazy).
   useEffect(() => {
@@ -292,20 +336,13 @@ export function Preview({
       const h = await api<{ sha256: string; sha1: string; md5: string; size: number; computed_at: number; cached: boolean }>(
         `/api/hash?${params.toString()}`
       );
-      setInfo((prev) =>
-        prev
-          ? {
-              ...prev,
-              hash: {
-                sha256: h.sha256,
-                sha1: h.sha1,
-                md5: h.md5,
-                size: h.size,
-                computed_at: h.computed_at,
-              },
-            }
-          : prev
-      );
+      setComputedHash({
+        sha256: h.sha256,
+        sha1: h.sha1,
+        md5: h.md5,
+        size: h.size,
+        computed_at: h.computed_at,
+      });
       setHashesHidden(false);
     } catch (e) {
       onError(String(e).replace(/^Error:\s*/, ""));
@@ -313,6 +350,31 @@ export function Preview({
       setHashBusy(false);
     }
   }, [volumeId, n.path, onError]);
+
+  const hash = computedHash ?? info?.hash ?? null;
+
+  // Focus the tag input after it mounts when opened from a shortcut/header.
+  useEffect(() => {
+    if (tagOpen) tagInputRef.current?.focus();
+  }, [tagOpen]);
+
+  // Expose actions used by global Ctrl+N / Ctrl+T / Ctrl+H shortcuts.
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = {
+      focusNotes: () => noteInputRef.current?.focus(),
+      focusTags: () => {
+        setTagOpen(true);
+        tagInputRef.current?.focus();
+      },
+      computeHash: () => {
+        void computeHash();
+      },
+    };
+    return () => {
+      if (apiRef) apiRef.current = null;
+    };
+  }, [apiRef, computeHash]);
 
   const openArchiveEntry = async (idx: number) => {
     setArchBusyIdx(idx);
@@ -334,10 +396,14 @@ export function Preview({
   };
 
   const bytes = useMemo(() => (content ? b64ToBytes(content.data_base64) : null), [content]);
+  const isTextPreview = content?.preview === "text";
   const text = useMemo(() => {
-    if (!bytes) return "";
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  }, [bytes]);
+    if (!bytes || (!isTextPreview && !forceText)) return "";
+    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    // C0 controls (except whitespace) render as tofu boxes and are extremely
+    // slow in WebKitGTK; make them visible without stressing shaping.
+    return decoded.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "·");
+  }, [bytes, isTextPreview, forceText]);
 
   const filteredStrings = useMemo(() => {
     if (!strings) return [];
@@ -358,6 +424,43 @@ export function Preview({
 
   const viewer = info?.viewer ?? null;
   const isDir = n.kind === KIND_DIR;
+
+  // Preview tab shortcuts (capture phase so contextual tabs can take priority
+  // over global Ctrl+B when an Image tab is present).
+  useEffect(() => {
+    // Alt + letter avoids the Ctrl/Z/X/C/V editing and copy shortcuts.
+    const keys: Record<string, Tab> = {
+      KeyZ: "text",
+      KeyX: "hex",
+      KeyC: "metadata",
+      KeyV: "strings",
+    };
+    if (viewer === "image") keys.KeyB = "image";
+    if (viewer === "archive") keys.KeyN = "archive";
+    if (viewer === "document") keys.KeyM = "document";
+    if (isEmailCandidate) keys.Comma = "email";
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop, .ctx-menu")) return;
+      const target = keys[e.code];
+      if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setUserTab(target);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [viewer, isEmailCandidate]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "text", label: "Text" },
@@ -407,6 +510,7 @@ export function Preview({
           {tags.length > 3 && <span className="chip more" title={tags.slice(3).map((t) => t.label).join(", ")}>+{tags.length - 3}</span>}
           {tagOpen ? (
             <input
+              ref={tagInputRef}
               className="tag-input"
               placeholder="tag (Enter)"
               aria-label="Add tag"
@@ -422,8 +526,10 @@ export function Preview({
                   setTagInput("");
                   setTagOpen(false);
                 } else if (e.key === "Escape") {
-                  setTagOpen(false);
-                  setTagInput("");
+                  // Cancel editing only: keep the half-written draft intact.
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
                 }
               }}
             />
@@ -534,7 +640,7 @@ export function Preview({
         <div className="pv-group">
           <div className="pv-group-title pv-hash-title">
             <span>Hash</span>
-            {info?.hash && (
+            {hash && (
               <button
                 className="icon-btn pv-eye-btn"
                 onClick={() => setHashesHidden((v) => !v)}
@@ -558,29 +664,29 @@ export function Preview({
               </button>
             )}
           </div>
-          {info?.hash ? (
+          {hash ? (
             hashesHidden ? (
               <span className="muted small">Hashes hidden.</span>
             ) : (
               <div className="pv-hash-list">
                 <div className="pv-hash-row">
                   <label>SHA-256</label>
-                  <span className="mono hash-val" title={info.hash.sha256}>{info.hash.sha256}</span>
-                  <button className="btn small" onClick={() => void copyText(info.hash!.sha256)} title="Copy SHA-256">
+                  <span className="mono hash-val" title={hash.sha256}>{hash.sha256}</span>
+                  <button className="btn small" onClick={() => void copyText(hash.sha256)} title="Copy SHA-256">
                     Copy
                   </button>
                 </div>
                 <div className="pv-hash-row">
                   <label>SHA-1</label>
-                  <span className="mono hash-val" title={info.hash.sha1}>{info.hash.sha1}</span>
-                  <button className="btn small" onClick={() => void copyText(info.hash!.sha1)} title="Copy SHA-1">
+                  <span className="mono hash-val" title={hash.sha1}>{hash.sha1}</span>
+                  <button className="btn small" onClick={() => void copyText(hash.sha1)} title="Copy SHA-1">
                     Copy
                   </button>
                 </div>
                 <div className="pv-hash-row">
                   <label>MD5</label>
-                  <span className="mono hash-val" title={info.hash.md5}>{info.hash.md5}</span>
-                  <button className="btn small" onClick={() => void copyText(info.hash!.md5)} title="Copy MD5">
+                  <span className="mono hash-val" title={hash.md5}>{hash.md5}</span>
+                  <button className="btn small" onClick={() => void copyText(hash.md5)} title="Copy MD5">
                     Copy
                   </button>
                 </div>
@@ -613,12 +719,19 @@ export function Preview({
           )}
           <div className="pv-note-add">
             <input
+              ref={noteInputRef}
               className="input"
               placeholder="Add an analyst note…"
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void saveNote();
+                else if (e.key === "Escape") {
+                  // Cancel editing only: keep the half-written draft intact.
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                }
               }}
               disabled={noteBusy}
             />
@@ -659,7 +772,8 @@ export function Preview({
             role="tab"
             aria-selected={tab === t.id}
             className={"tab " + (tab === t.id ? "active" : "")}
-            onClick={() => setTab(t.id)}
+            title={`${t.label} (${TAB_SHORTCUT[t.id].hint})`}
+            onClick={() => setUserTab(t.id)}
           >
             {t.label}
           </button>
@@ -673,7 +787,18 @@ export function Preview({
         {tab === "text" && (
           <div className="pv-scope" data-scope="text" onContextMenu={(e) => openMenu(e)}>
             {!content && <div className="muted pad">Loading…</div>}
-            {content && <pre className="textview">{text}</pre>}
+            {content && !isTextPreview && !forceText && (
+              <div className="muted pad binary-notice">
+                <button
+                  className="btn small"
+                  onClick={() => setForceText(true)}
+                  title="Render the raw bytes as text"
+                >
+                  Force Open
+                </button>
+              </div>
+            )}
+            {content && (isTextPreview || forceText) && <TextViewer text={text} />}
           </div>
         )}
 
@@ -758,29 +883,37 @@ export function Preview({
             {strLoading && <div className="muted pad">Extracting strings…</div>}
             {strErr && <div className="muted pad">{strErr}</div>}
             {strings && !strLoading && (
-              <table className="tbl strings-tbl">
-                <colgroup>
-                  <col className="col-off" />
-                  <col className="col-enc" />
-                  <col />
-                </colgroup>
-                <thead>
+              <VirtualTable
+                count={filteredStrings.length}
+                rowHeight={29}
+                colSpan={3}
+                className="strings-tbl"
+                deps={filteredStrings}
+                colgroup={
+                  <colgroup>
+                    <col className="col-off" />
+                    <col className="col-enc" />
+                    <col />
+                  </colgroup>
+                }
+                head={
                   <tr>
                     <th>Offset</th>
                     <th>Encoding</th>
                     <th>String</th>
                   </tr>
-                </thead>
-                <tbody>
-                  {filteredStrings.map((s, i) => (
+                }
+                renderRow={(i) => {
+                  const s = filteredStrings[i];
+                  return (
                     <tr key={`${s.offset}-${s.encoding}-${i}`} className="row srow">
                       <td className="mono">0x{s.offset.toString(16)}</td>
                       <td className="mono">{s.encoding}</td>
-                      <td className="mono str-text">{s.text}</td>
+                      <td className="mono str-text" title={s.text}>{s.text}</td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  );
+                }}
+              />
             )}
           </div>
         )}

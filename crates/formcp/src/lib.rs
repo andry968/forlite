@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod install;
+pub mod paths;
 pub mod prompts;
 pub mod resources;
 pub mod tools;

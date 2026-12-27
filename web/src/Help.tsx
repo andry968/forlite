@@ -43,15 +43,19 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         items: [
           "Search radio modes: File (names/paths), Content (FTS5 text index), All (names + content).",
           "Raw scan reads raw volume bytes with Aho-Corasick (slack, deleted files, binary), with built-in CTF patterns and an offset detail panel.",
-          "Search and raw scan results open in the right preview panel without changing the left panel.",
+          "Search and raw scan results open in the right preview panel without changing the left panel. Search result context menus include Download file and See in Main.",
+          "Raw scan also opens with Ctrl+Shift+R.",
         ],
       },
       {
         sub: "Preview inspector",
         items: [
           "Tabs: Text, Hex, Metadata, Strings, plus contextual Image, Archive, Document, and Email viewers.",
+          "Preview tab shortcuts: Alt+Z Text, Alt+X Hex, Alt+C Metadata, Alt+V Strings, Alt+B Image, Alt+N Archive, Alt+M Document, Alt+, Email (when that tab exists).",
+          "Binary files in Text show a Force Open button; raw bytes are only rendered after you click it.",
           "Grouped metadata: identity/type, times (created/accessed/modified/changed), lazy SHA-256 + MD5 hashes (cached), mismatch/encrypted badges.",
-          "Add and remove tags, add and delete analyst notes.",
+          "Add and remove tags, add and delete analyst notes. Ctrl+T opens the preview and focuses the tag input; Ctrl+N focuses the note input; Ctrl+H opens the preview and computes hashes.",
+          "Ctrl+D downloads the selected file, Ctrl+M jumps to See in Main (outside Main), and Esc cancels editing in a field without clearing half-written text.",
           "Resizable metadata pane; click a result in Timeline, Artifacts, Annotations, Triage, Report, or search to preview it.",
         ],
       },
@@ -77,8 +81,8 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
       {
         sub: "List",
         items: [
-          "Newest modified first, with size and source; click a row to preview the file.",
-          "Up / Down moves between rows and opens each file in the right preview pane; Enter opens the selected row.",
+          "Newest modified first, with size and source; click a row to preview the file. Row context menus include Download file and See in Main.",
+          "Up / Down / Home / End move between rows and open each file in the right preview pane; PageUp / PageDown scroll the Timeline List viewport; Enter opens the selected row.",
           "Range filter: set From and To directly in the List toolbar and click Apply range; after drilling from Cluster the same filter is prefilled. Clear filter resets it.",
         ],
       },
@@ -100,7 +104,7 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
         sub: "Email",
         items: [
           "Cross-file EML/MBOX message list with date, from, to, subject, attachments, and source path.",
-          "Click a message row to open the source file; the Email preview tab parses its messages and attachments (PST/OST is not supported).",
+          "Click a message row to open the source file; the Email preview tab parses its messages and attachments (PST/OST is not supported). Row context menus include Download file and See in Main.",
           "Up / Down moves between rows and previews each source file; Enter opens the selected row.",
         ],
       },
@@ -110,14 +114,14 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "Chrome/Chromium and Firefox History, Downloads, Bookmarks, and Search queries.",
           "Host names extracted from URLs; IP-literal hosts are marked.",
           "Browser databases are read through a temporary copy including WAL/SHM sidecars.",
-          "Up / Down moves between rows and previews the source file; Enter opens the selected row.",
+          "Row context menus include Download file and See in Main. Up / Down moves between rows and previews the source file; Enter opens the selected row.",
         ],
       },
       {
         sub: "Deleted",
         items: [
           "Indexed deleted files from node.deleted=1 with text filter and source filter.",
-          "Click a row to preview the file; context menu includes Copy and See in Main.",
+          "Click a row to preview the file; context menu includes Copy, Download file, and See in Main.",
           "No recovery is performed; carving is a separate signature scan below the list.",
           "Up / Down moves through deleted and carved rows and previews each item; Enter opens the selected row.",
         ],
@@ -137,12 +141,14 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
     groups: [
       {
         sub: "Tags",
-        items: ["All tags in the case with path and source; click or use Up / Down to preview."],
+        items: [
+          "All tags in the case with path and source; click or use Up / Down to preview. Row context menus include Download file, See in Main, and Delete tag.",
+        ],
       },
       {
         sub: "Notes",
         items: [
-          "Cross-file analyst notes list with text search and delete.",
+          "Cross-file analyst notes list with text search and delete; row context menus include Download file, See in Main, and Delete note.",
           "Up / Down moves between notes and previews the linked file; Enter opens the selected note.",
           "Case note editor stored in the case database.",
         ],
@@ -157,8 +163,8 @@ const TOOLS: { tab: string; groups: { sub?: string; items: string[] }[] }[] = [
           "Run triage across all sources or the selected source; optional scan of logical volume bytes.",
           "Rules… modal edits custom interesting-file rules (extension, exact name, path substring).",
           "Sections: Flags, Suspicious names, Extension mismatch, Encrypted, Interesting files, Deleted files.",
-          "Click a finding to preview the file or mark an offset; See in Main is available from the context menu.",
-          "Up / Down moves through findings and previews each file; Enter opens the selected finding.",
+          "Click a finding to preview the file or mark an offset; context menus include Download file and See in Main.",
+          "Up / Down / PageUp / PageDown / Home / End move through findings and preview each file; Enter opens the selected finding.",
         ],
       },
     ],
@@ -420,7 +426,7 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
       }
       return;
     }
-    if (n.mode !== "appimage" || !upd) {
+    if ((n.mode !== "appimage" && n.mode !== "nsis") || !upd) {
       const target = n.releaseUrl;
       try {
         await openExternalUrl(target);
@@ -430,9 +436,11 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
       setStatus(
         n.mode === "web"
           ? "Web mode does not self-update. The release page was opened; download the new build and restart."
-          : n.mode === "dev"
-            ? "This build is not an installed .deb, so it cannot self-update. The release page was opened."
-            : "The .deb package does not self-update. The release page was opened; install the new .deb to upgrade."
+          : n.mode === "portable"
+            ? "The portable build does not self-update. The release page was opened; download the new portable zip and replace this folder manually."
+            : n.mode === "dev"
+              ? "This build is not an installed package, so it cannot self-update. The release page was opened."
+              : "The .deb package does not self-update. The release page was opened; install the new .deb to upgrade."
       );
       return;
     }
@@ -498,7 +506,11 @@ function VersionView({ version, openMenu }: { version: string; openMenu: OpenMen
               ? "Update now downloads the new AppImage, verifies its signature, installs it, and relaunches Forlite."
               : notice.mode === "deb"
                 ? "Update now downloads the new .deb, verifies its signature, asks for administrator permission (pkexec), installs it with apt-get, and restarts Forlite."
-                : "Open the release page to download the new package and install it manually."}
+                : notice.mode === "nsis"
+                  ? "Update now downloads the new Windows installer, verifies its signature, installs it per-user, and relaunches Forlite."
+                  : notice.mode === "portable"
+                    ? "The portable build does not self-update. Open the release page, download the new portable zip, and replace this folder manually."
+                    : "Open the release page to download the new package and install it manually."}
           </p>
         </section>
       )}

@@ -343,8 +343,10 @@ pub fn export_at(
     if !dest_dir.is_dir() {
         bail!("destination is not a directory: {}", dest_dir.display());
     }
-    let root = fs::canonicalize(dest_dir)
-        .with_context(|| format!("cannot access destination {}", dest_dir.display()))?;
+    let root = crate::paths::clean_canonical(
+        fs::canonicalize(dest_dir)
+            .with_context(|| format!("cannot access destination {}", dest_dir.display()))?,
+    );
     let data = extract(view, offset, k, 64 * 1024 * 1024)
         .filter(|d| d.len() >= 4)
         .ok_or_else(|| anyhow::anyhow!("no complete {} file at offset {offset}", k.name()))?;

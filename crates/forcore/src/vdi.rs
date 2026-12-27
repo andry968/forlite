@@ -21,7 +21,6 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 const SIGNATURE: u32 = 0xBEDA_107F;
@@ -42,7 +41,7 @@ impl Vdi {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let mut hdr = [0u8; 512];
-        file.read_exact_at(&mut hdr, 0)?;
+        crate::io::read_exact_at(&file, &mut hdr, 0)?;
 
         let sig = u32::from_le_bytes(hdr[0x40..0x44].try_into().unwrap());
         if sig != SIGNATURE {
@@ -82,7 +81,7 @@ impl Vdi {
         }
 
         let mut raw = vec![0u8; blocks_in_image as usize * 4];
-        file.read_exact_at(&mut raw, offset_bmap)?;
+        crate::io::read_exact_at(&file, &mut raw, offset_bmap)?;
         let mut bmap = Vec::with_capacity(blocks_in_image as usize);
         for c in raw.chunks_exact(4) {
             bmap.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
@@ -115,7 +114,7 @@ impl Vdi {
                 buf[done..done + n].fill(0);
             } else {
                 let foff = self.offset_data + entry as u64 * self.block_size + within;
-                self.file.read_exact_at(&mut buf[done..done + n], foff)?;
+                crate::io::read_exact_at(&self.file, &mut buf[done..done + n], foff)?;
             }
             done += n;
         }

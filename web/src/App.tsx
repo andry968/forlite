@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   rawUrl,
@@ -22,7 +22,7 @@ import { silentUpdateNotice, type UpdateNotice } from "./desktop";
 import { HelpView, type HelpKind } from "./Help";
 import { Landing } from "./Landing";
 import { McpView } from "./McpDialog";
-import { Preview } from "./Preview";
+import { Preview, type PreviewApi } from "./Preview";
 import {
   AnnotationsView,
   ArtifactsView,
@@ -57,8 +57,10 @@ import {
 } from "./util";
 
 const TREE_ROW_H = u(28);
+const TREE_HEAD_H = u(26);
 const TREE_MIN = u(460);
-const PREVIEW_MIN = u(300);
+// Wide enough for one 16-byte hex row (offset + hex + ascii) without cutting it.
+const PREVIEW_MIN = u(580);
 const DIVIDER_W = u(6);
 
 type Panel =
@@ -108,6 +110,12 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   const [browseAddOpen, setBrowseAddOpen] = useState(false);
   const [selected, setSelected] = useState<{ node: ApiNode; volumeId: number } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const previewApiRef = useRef<PreviewApi | null>(null);
+  const pendingPreviewAction = useRef<"notes" | "tags" | "hash" | null>(null);
+  const [previewActionSeq, setPreviewActionSeq] = useState(0);
+  // Set when the user closes the preview with X or Esc: arrows then only move
+  // the cursor until Enter (or a mouse click) opens a file again.
+  const [previewDismissed, setPreviewDismissed] = useState(false);
   const [content, setContent] = useState<Content | null>(null);
   const [rawHit, setRawHit] = useState<{
     source_id: number;
@@ -356,6 +364,61 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     t instanceof HTMLElement &&
     (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
 
+  // Esc while typing in any field only cancels editing (blur) and keeps the
+  // half-written text intact; it must not reach overlay/menu/modal handlers.
+  useEffect(() => {
+    const onFieldEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const t = e.target as HTMLElement | null;
+      if (!t || !isFieldEl(t)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      t.blur();
+    };
+    window.addEventListener("keydown", onFieldEsc, true);
+    return () => window.removeEventListener("keydown", onFieldEsc, true);
+  }, []);
+
+  const runPreviewAction = useCallback(
+    (action: "notes" | "tags" | "hash") => {
+      if (!selected) return;
+      const needMount = !previewOpen || !!rawHit || !!carvedHit;
+      if (needMount) {
+        setRawHit(null);
+        setCarvedHit(null);
+        setPreviewOpen(true);
+        setPreviewDismissed(false);
+        pendingPreviewAction.current = action;
+        setPreviewActionSeq((v) => v + 1);
+        return;
+      }
+      const api = previewApiRef.current;
+      if (!api) {
+        pendingPreviewAction.current = action;
+        setPreviewActionSeq((v) => v + 1);
+        return;
+      }
+      if (action === "notes") api.focusNotes();
+      else if (action === "tags") api.focusTags();
+      else api.computeHash();
+    },
+    [selected, previewOpen, rawHit, carvedHit]
+  );
+
+  // Execute a queued Ctrl+N / Ctrl+T / Ctrl+H action once the preview pane
+  // has mounted its imperative API.
+  useEffect(() => {
+    if (!previewOpen || rawHit || carvedHit) return;
+    const action = pendingPreviewAction.current;
+    if (!action) return;
+    const api = previewApiRef.current;
+    if (!api) return;
+    pendingPreviewAction.current = null;
+    if (action === "notes") api.focusNotes();
+    else if (action === "tags") api.focusTags();
+    else api.computeHash();
+  }, [previewActionSeq, previewOpen, rawHit, carvedHit, selected]);
+
   const clampSelectionToScope = useCallback((scope: HTMLElement | null) => {
     if (!scope || !scope.isConnected || clampingSelRef.current) return;
     if (isFieldEl(document.activeElement)) return;
@@ -367,8 +430,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     sr.selectNodeContents(scope);
     // Range entirely before or after the scope: drop the selection.
     if (
-      range.compareBoundaryPoints(Range.END_TO_START, sr) < 0 ||
-      range.compareBoundaryPoints(Range.START_TO_END, sr) > 0
+      range.compareBoundaryPoints(Range.START_TO_END, sr) <= 0 ||
+      range.compareBoundaryPoints(Range.END_TO_START, sr) >= 0
     ) {
       clampingSelRef.current = true;
       sel.removeAllRanges();
@@ -440,6 +503,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     };
   }, [clampSelectionToScope]);
 
+  // Drop any leftover focus (e.g. a tab button clicked earlier) when the panel
+  // changes from the keyboard. Otherwise the old tab keeps a focus ring and
+  // Enter re-activates it instead of the active list.
+  const blurActive = () => {
+    const el = document.activeElement as HTMLElement | null;
+    if (el && el !== document.body && typeof el.blur === "function") el.blur();
+  };
+
   // Navigasi shortcut (registry `shortcuts.ts`): Ctrl+1..9 top-level tab,
   // Alt+1..x sub-tab, / search, ? Help, Ctrl+O add source, Ctrl+B sidebar,
   // Ctrl+A select all scoped, Ctrl+C copy scoped, Esc tutup overlay teratas.
@@ -477,6 +548,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         if (previewOpen) {
           e.preventDefault();
           setPreviewOpen(false);
+          setPreviewDismissed(true);
           return;
         }
         return;
@@ -489,6 +561,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         e.preventDefault();
         const target = PANEL_ORDER[Number(key) - 1];
         if (target) {
+          blurActive();
           setQuery("");
           setRawHit(null);
           setPanel(target);
@@ -500,15 +573,19 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         const n = Number(key);
         if (panel === "timeline" && n <= 2) {
           e.preventDefault();
+          blurActive();
           setTimelineKind(n === 1 ? "list" : "cluster");
         } else if (panel === "artifacts" && n <= 3) {
           e.preventDefault();
+          blurActive();
           setArtKind(n === 1 ? "email" : n === 2 ? "web" : "deleted");
         } else if (panel === "annotations" && n <= 2) {
           e.preventDefault();
+          blurActive();
           setAnnKind(n === 1 ? "tags" : "notes");
         } else if (panel === "help" && n <= 4) {
           e.preventDefault();
+          blurActive();
           setHelpKind(n === 1 ? "about" : n === 2 ? "shortcuts" : n === 3 ? "tools" : "version");
         }
         return;
@@ -592,6 +669,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setSelected(null);
       setContent(null);
       setPreviewOpen(false);
+      setPreviewDismissed(false);
       setRawHit(null);
       setCarvedHit(null);
       setQuery("");
@@ -803,6 +881,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     if (node.kind === KIND_DIR) return;
     setSelected({ node, volumeId });
     setPreviewOpen(true);
+    setPreviewDismissed(false);
     setRawHit(null);
     setCarvedHit(null);
     setContent(null);
@@ -901,6 +980,123 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     },
     [volume, selectFile]
   );
+  const onDownloadNode = useCallback(
+    (n: ApiNode) => {
+      const vid = n.volume_id ?? volume?.id;
+      if (vid == null) return;
+      let node = n;
+      if (n.kind === KIND_DIR && n.path === "/" && !n.name) {
+        node = { ...n, name: volume?.name || volume?.label || `volume-${vid}` };
+      }
+      setExportReq({ node, volumeId: vid });
+      setDestOpen(true);
+    },
+    [volume]
+  );
+  const onTreeDownload = useCallback(
+    (n: ApiNode, _isDir: boolean) => {
+      onDownloadNode(n);
+    },
+    [onDownloadNode]
+  );
+
+  const onToggleTree = useCallback((id: number) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const onExpandAllTree = useCallback(() => setCollapsed(new Set()), []);
+  const onCollapseAllTree = useCallback(
+    () => setCollapsed(new Set(tree?.dirIds ?? [])),
+    [tree]
+  );
+  const onExpandIdsTree = useCallback((ids: number[]) => {
+    setCollapsed((prev) => {
+      if (!ids.some((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }, []);
+  const onCarvedOpen = useCallback((f: CarvedFile) => {
+    setCarvedHit(f);
+    setRawHit(null);
+    setPreviewOpen(false);
+  }, []);
+  const onExportCarved = useCallback((f: CarvedFile) => {
+    setCarvedExportReq(f);
+    setCarvedDestOpen(true);
+  }, []);
+  const onErrorToast = useCallback((msg: string) => setErr(msg), []);
+
+  // General shortcuts: download, preview note/hash/tag, raw scan, See in Main.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const inField =
+        !!t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable);
+      if (inField) return;
+      if (document.querySelector(".modal-backdrop")) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "r" && e.shiftKey) {
+        e.preventDefault();
+        setQuery("");
+        setRawHit(null);
+        setPanel("grep");
+        return;
+      }
+      if (e.shiftKey) return;
+      if (key === "d") {
+        if (!selected) return;
+        e.preventDefault();
+        onDownloadNode(selected.node);
+        return;
+      }
+      if (key === "n") {
+        if (!selected) return;
+        e.preventDefault();
+        runPreviewAction("notes");
+        return;
+      }
+      if (key === "h") {
+        if (!selected) return;
+        e.preventDefault();
+        runPreviewAction("hash");
+        return;
+      }
+      if (key === "t") {
+        if (!selected) return;
+        e.preventDefault();
+        runPreviewAction("tags");
+        return;
+      }
+      if (key === "m") {
+        if (panel === "main" || !selected) return;
+        e.preventDefault();
+        seeInMain(selected.node);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, panel, runPreviewAction, onDownloadNode, seeInMain]);
+  const saveCaseNoteCb = useCallback(() => {
+    void saveCaseNote();
+  }, [saveCaseNote]);
+  const deleteNoteCb = useCallback(
+    (id: number) => {
+      void deleteNote(id);
+    },
+    [deleteNote]
+  );
 
   const copyToClipboard = useCallback(
     async (text: string) => {
@@ -912,6 +1108,12 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     },
     []
   );
+  const onTreeCopyPath = useCallback(
+    (n: ApiNode) => {
+      void copyToClipboard(n.path);
+    },
+    [copyToClipboard]
+  );
 
   const openMenu: OpenMenu = useCallback((e, opts) => {
     const target = e.target as HTMLElement | null;
@@ -921,12 +1123,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
     let scope = (e.currentTarget as HTMLElement | null)?.closest("[data-scope]") as HTMLElement | null;
     if (!scope) scope = activeScopeRef.current;
     if (scope) activeScopeRef.current = scope;
+    const baseName = opts?.copyPath ? opts.copyPath.split("/").pop() || opts.copyPath : "";
     const copy = () => {
       // Read the selection at click time and clamp it to the scope.
       if (scope) clampSelectionToScope(scope);
       const sel = window.getSelection();
       let txt = sel && !sel.isCollapsed ? sel.toString() : "";
-      if (!txt) txt = opts?.copyText ?? "";
+      // Plain copy is the file name, not the full path.
+      if (!txt) txt = opts?.copyName ?? (opts?.copyText || baseName);
       if (txt) void copyToClipboard(txt);
     };
     const selectAll = () => {
@@ -938,10 +1142,12 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       range.selectNodeContents(scope);
       sel.addRange(range);
     };
-    const items: MenuItem[] = [
-      { label: "Copy", onClick: copy },
-      { label: "Select all", onClick: selectAll },
-    ];
+    const items: MenuItem[] = [{ label: "Copy", onClick: copy }];
+    if (opts?.copyPath) {
+      const p = opts.copyPath;
+      items.push({ label: "Copy path", onClick: () => void copyToClipboard(p) });
+    }
+    items.push({ label: "Select all", onClick: selectAll });
     if (opts?.extra && opts.extra.length > 0) {
       items.push({ separator: true });
       items.push(...opts.extra);
@@ -1041,6 +1247,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
         setSelected(null);
         setContent(null);
         setPreviewOpen(false);
+        setPreviewDismissed(false);
         setRawHit(null);
         setQuery("");
         setSearchRes(null);
@@ -1093,6 +1300,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
       setTriageBusy(false);
     }
   }, [triageQuick, triageAll, sourceId]);
+  const runTriageCb = useCallback(() => {
+    void runTriage();
+  }, [runTriage]);
 
   const closeCase = useCallback(async () => {
     try {
@@ -1258,7 +1468,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 className={"nav-link" + (!query.trim() && panel === it.key ? " active" : "")}
                 aria-pressed={!query.trim() && panel === it.key}
                 title={it.title}
-                onClick={() => {
+                onClick={(e) => {
+                  e.currentTarget.blur();
                   setQuery("");
                   setRawHit(null);
                   setPanel(it.key);
@@ -1570,7 +1781,9 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
+                onDownload={onDownloadNode}
                 kbdActive={!query.trim()}
+                autoOpen={!previewDismissed}
                 selected={selected}
               />
             ) : centerMode === "artifacts" ? (
@@ -1582,17 +1795,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
-                onError={(msg) => setErr(msg)}
-                onCarvedOpen={(f) => {
-                  setCarvedHit(f);
-                  setRawHit(null);
-                  setPreviewOpen(false);
-                }}
-                onExportCarved={(f) => {
-                  setCarvedExportReq(f);
-                  setCarvedDestOpen(true);
-                }}
+                onError={onErrorToast}
+                onDownload={onDownloadNode}
+                onCarvedOpen={onCarvedOpen}
+                onExportCarved={onExportCarved}
+                selected={selected}
                 kbdActive={!query.trim()}
+                autoOpen={!previewDismissed}
               />
             ) : centerMode === "annotations" ? (
               <AnnotationsView
@@ -1611,9 +1820,13 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 caseNoteDraft={caseNoteDraft}
                 caseNoteBusy={caseNoteBusy}
                 onCaseNoteDraft={setCaseNoteDraft}
-                onSaveCaseNote={() => void saveCaseNote()}
-                onDeleteNote={(id) => void deleteNote(id)}
+                onSaveCaseNote={saveCaseNoteCb}
+                onDeleteNote={deleteNoteCb}
+                onDownload={onDownloadNode}
+                onRemoveTag={removeTag}
+                selected={selected}
                 kbdActive={!query.trim()}
+                autoOpen={!previewDismissed}
               />
             ) : centerMode === "triage" ? (
               <TriageView
@@ -1623,11 +1836,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 setQuick={setTriageQuick}
                 all={triageAll}
                 setAll={setTriageAll}
-                onRun={() => void runTriage()}
+                onRun={runTriageCb}
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
+                onDownload={onDownloadNode}
                 kbdActive={!query.trim()}
+                autoOpen={!previewDismissed}
+                selected={selected}
               />
             ) : centerMode === "report" ? (
               <ReportView
@@ -1656,6 +1872,8 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 onOpen={openEntry}
                 seeInMain={seeInMain}
                 openMenu={openMenu}
+                selected={selected}
+                onDownload={onDownloadNode}
               />
             ) : !volume ? (
               <div className="empty">
@@ -1675,39 +1893,19 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                 total={tree?.total ?? 0}
                 loading={treeLoading}
                 collapsed={collapsed}
-                onToggle={(id) =>
-                  setCollapsed((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(id)) next.delete(id);
-                    else next.add(id);
-                    return next;
-                  })
-                }
-                onExpandAll={() => setCollapsed(new Set())}
-                onCollapseAll={() => setCollapsed(new Set(tree?.dirIds ?? []))}
-                onExpandIds={(ids) =>
-                  setCollapsed((prev) => {
-                    if (!ids.some((id) => prev.has(id))) return prev;
-                    const next = new Set(prev);
-                    for (const id of ids) next.delete(id);
-                    return next;
-                  })
-                }
+                onToggle={onToggleTree}
+                onExpandAll={onExpandAllTree}
+                onCollapseAll={onCollapseAllTree}
+                onExpandIds={onExpandIdsTree}
                 selectedId={selected?.node.id}
                 onOpenFile={openTreeFile}
                 revealId={revealId}
                 revealSeq={revealSeq}
                 kbdActive={!query.trim()}
+                autoOpen={!previewDismissed}
                 openMenu={openMenu}
-                onDownload={(n, isDir) => {
-                  if (!volume) return;
-                  setExportReq({ node: n, volumeId: volume.id });
-                  setDestOpen(true);
-                  if (isDir && n.path === "/") {
-                    setExportReq({ node: { ...n, name: n.name || "volume" }, volumeId: volume.id });
-                  }
-                }}
-                onCopyPath={(n) => void copyToClipboard(n.path)}
+                onDownload={onTreeDownload}
+                onCopyPath={onTreeCopyPath}
               />
             )}
           </main>
@@ -1769,10 +1967,14 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
                     content={content}
                     onAddTag={addTag}
                     onRemoveTag={removeTag}
-                    onClose={() => setPreviewOpen(false)}
+                    onClose={() => {
+                      setPreviewOpen(false);
+                      setPreviewDismissed(true);
+                    }}
                     openMenu={openMenu}
-                    onError={(msg) => setErr(msg)}
+                    onError={onErrorToast}
                     onNotesChanged={bumpNotes}
+                    apiRef={previewApiRef}
                   />
                 )
               )}
@@ -1918,7 +2120,7 @@ function Workspace({ onClosed }: { onClosed: () => void }) {
   );
 }
 
-function TreeView({
+const TreeView = memo(function TreeView({
   roots,
   total,
   loading,
@@ -1932,6 +2134,7 @@ function TreeView({
   revealId,
   revealSeq,
   kbdActive,
+  autoOpen,
   openMenu,
   onDownload,
   onCopyPath,
@@ -1949,6 +2152,7 @@ function TreeView({
   revealId: number | null;
   revealSeq: number;
   kbdActive: boolean;
+  autoOpen: boolean;
   openMenu: OpenMenu;
   onDownload: (n: ApiNode, isDir: boolean) => void;
   onCopyPath: (n: ApiNode) => void;
@@ -1959,6 +2163,28 @@ function TreeView({
   const rows = useMemo(() => (roots ? flattenTree(roots, collapsed) : []), [roots, collapsed]);
   const rowsRef = useRef<FlatRow[]>(rows);
   rowsRef.current = rows;
+  const rowIndex = useMemo(() => {
+    const m = new Map<number, number>();
+    rows.forEach((r, i) => m.set(r.t.node.id, i));
+    return m;
+  }, [rows]);
+  const rowIndexRef = useRef(rowIndex);
+  rowIndexRef.current = rowIndex;
+  const scrollRaf = useRef(0);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      setScrollTop(el.scrollTop);
+    });
+  };
+  useEffect(() => {
+    return () => {
+      if (scrollRaf.current) cancelAnimationFrame(scrollRaf.current);
+    };
+  }, []);
   const lastReveal = useRef(0);
   const [cursorId, setCursorId] = useState<number | null>(null);
   const cursorRef = useRef<number | null>(null);
@@ -1968,15 +2194,28 @@ function TreeView({
     if (selectedId != null) {
       cursorRef.current = selectedId;
       setCursorId(selectedId);
+    } else {
+      cursorRef.current = null;
+      setCursorId(null);
     }
   }, [selectedId]);
 
-  // Up/Down moves through visible rows; a file opens in the preview pane,
-  // a folder is only selected (Enter expands/collapses it).
+  // Arrows/Page keys move through visible rows; a file opens in the preview
+  // pane, a folder is only selected (Enter expands/collapses it).
   useEffect(() => {
     if (!kbdActive) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+      const key = e.key;
+      if (
+        key !== "ArrowDown" &&
+        key !== "ArrowUp" &&
+        key !== "PageDown" &&
+        key !== "PageUp" &&
+        key !== "Home" &&
+        key !== "End" &&
+        key !== "Enter"
+      )
+        return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (
@@ -1992,8 +2231,8 @@ function TreeView({
       const list = rowsRef.current;
       if (list.length === 0) return;
       const cur = cursorRef.current;
-      let idx = cur == null ? -1 : list.findIndex((r) => r.t.node.id === cur);
-      if (e.key === "Enter") {
+      let idx = cur == null ? -1 : (rowIndexRef.current.get(cur) ?? -1);
+      if (key === "Enter") {
         if (idx < 0) return;
         e.preventDefault();
         const r = list[idx];
@@ -2006,24 +2245,34 @@ function TreeView({
         return;
       }
       e.preventDefault();
-      if (idx < 0) idx = 0;
-      else idx = e.key === "ArrowDown" ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1);
+      const el = scrollerRef.current;
+      const page = el
+        ? Math.max(1, Math.floor((el.clientHeight - TREE_HEAD_H) / TREE_ROW_H))
+        : 10;
+      if (idx < 0) {
+        idx = key === "ArrowUp" || key === "PageUp" || key === "End" ? list.length - 1 : 0;
+      } else if (key === "ArrowDown") idx = Math.min(list.length - 1, idx + 1);
+      else if (key === "ArrowUp") idx = Math.max(0, idx - 1);
+      else if (key === "PageDown") idx = Math.min(list.length - 1, idx + page);
+      else if (key === "PageUp") idx = Math.max(0, idx - page);
+      else if (key === "Home") idx = 0;
+      else if (key === "End") idx = list.length - 1;
       const r = list[idx];
       const n = r.t.node;
       cursorRef.current = n.id;
       setCursorId(n.id);
-      const el = scrollerRef.current;
       if (el) {
-        const top = idx * TREE_ROW_H;
+        const top = TREE_HEAD_H + idx * TREE_ROW_H;
         const bottom = top + TREE_ROW_H;
-        if (top < el.scrollTop) el.scrollTop = top;
+        if (top < el.scrollTop + TREE_HEAD_H) el.scrollTop = idx * TREE_ROW_H;
         else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
       }
-      if (n.kind !== KIND_DIR) onOpenFile(n);
+      // Arrows only move the cursor after the preview was closed; Enter opens.
+      if (n.kind !== KIND_DIR && autoOpen) onOpenFile(n);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [kbdActive, onToggle, onOpenFile]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [kbdActive, autoOpen, onToggle, onOpenFile]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -2091,7 +2340,7 @@ function TreeView({
         data-scope="tree"
         onContextMenu={(e) => openMenu(e)}
         ref={scrollerRef}
-        onScroll={(e) => setScrollTop((e.target as HTMLDivElement).scrollTop)}
+        onScroll={handleScroll}
       >
         <div className="tree-head" role="row">
           <span className="tree-head-name">Name</span>
@@ -2114,7 +2363,6 @@ function TreeView({
                   key={n.id}
                   className={
                     "tree-row" +
-                    (selectedId === n.id ? " selected" : "") +
                     (cursorId === n.id ? " kbd-sel" : "") +
                     (n.deleted ? " deleted" : "")
                   }
@@ -2135,7 +2383,7 @@ function TreeView({
                   }}
                   onContextMenu={(e) =>
                     openMenu(e, {
-                      copyText: n.path,
+                      copyName: n.name,
                       extra,
                     })
                   }
@@ -2170,4 +2418,4 @@ function TreeView({
       </div>
     </div>
   );
-}
+});

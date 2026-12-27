@@ -6,7 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,31 +24,68 @@ const UPDATER_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYy
 const UPDATE_REPO_PREFIX: &str = "https://github.com/andry968/forlite/releases/download/";
 const MAX_DEB_BYTES: u64 = 250 * 1024 * 1024;
 
-fn random_token() -> String {
+fn random_token() -> Result<String, String> {
     let mut b = [0u8; 16];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).map_err(|e| format!("cannot generate random token: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Portable mode keeps cases and MCP state under `<exe dir>/data` when a
+/// `portable` marker file sits next to the executable or `FORLITE_PORTABLE=1`.
+fn portable_data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.to_path_buf();
+    if dir.join("portable").is_file() || std::env::var_os("FORLITE_PORTABLE").is_some_and(|v| v == "1") {
+        return Some(dir.join("data"));
+    }
+    None
 }
 
 #[tauri::command]
 fn install_mode() -> String {
-    if std::env::var_os("APPIMAGE").is_some() {
-        return "appimage".to_string();
+    #[cfg(not(windows))]
+    {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return "appimage".to_string();
+        }
+        // Only an installed .deb (/usr/bin/forlite, /usr/lib/...) can self-update
+        // via apt-get; a binary from a build tree (target/) opens the release page.
+        let installed = std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let s = p.to_string_lossy();
+                (s.starts_with("/usr/bin/")
+                    || s.starts_with("/usr/lib/")
+                    || s.starts_with("/opt/"))
+                    && !s.contains("/target/")
+            })
+            .unwrap_or(false);
+        if installed {
+            "deb".to_string()
+        } else {
+            "dev".to_string()
+        }
     }
-    // Only an installed .deb (/usr/bin/forlite, /usr/lib/...) can self-update
-    // via apt-get; a binary from a build tree (target/) opens the release page.
-    let installed = std::env::current_exe()
-        .ok()
-        .map(|p| {
-            let s = p.to_string_lossy();
-            (s.starts_with("/usr/bin/") || s.starts_with("/usr/lib/") || s.starts_with("/opt/"))
-                && !s.contains("/target/")
-        })
-        .unwrap_or(false);
-    if installed {
-        "deb".to_string()
-    } else {
-        "dev".to_string()
+    #[cfg(windows)]
+    {
+        if portable_data_dir().is_some() {
+            return "portable".to_string();
+        }
+        let installed = std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let s = p.to_string_lossy().to_lowercase();
+                !s.contains("\\target\\")
+                    && (s.contains("\\programs\\forlite\\")
+                        || s.contains("\\appdata\\local\\forlite\\")
+                        || s.contains("\\program files"))
+            })
+            .unwrap_or(false);
+        if installed {
+            "nsis".to_string()
+        } else {
+            "dev".to_string()
+        }
     }
 }
 
@@ -59,6 +96,12 @@ fn open_url(url: String) -> Result<(), String> {
     {
         return Err("unsupported url".to_string());
     }
+    #[cfg(windows)]
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
     std::process::Command::new("xdg-open")
         .arg(&url)
         .spawn()
@@ -70,9 +113,9 @@ fn open_url(url: String) -> Result<(), String> {
 fn stop_sidecar(state: &ChildState) {
     let taken = state.lock().unwrap().take();
     let Some(child) = taken else { return };
-    let pid = child.pid();
     #[cfg(unix)]
     {
+        let pid = child.pid();
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
         }
@@ -160,6 +203,8 @@ async fn install_deb_update(
     version: String,
 ) -> Result<(), String> {
     let child_state = state.0.clone();
+    #[cfg(not(unix))]
+    let _ = &child_state;
     let name = validate_deb_url(&url)?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -342,22 +387,32 @@ fn main() {
         }))
         .invoke_handler(tauri::generate_handler![install_mode, open_url, install_deb_update])
         .setup(move |app| {
-            let token = random_token();
+            let token = random_token()?;
             let parent_pid = std::process::id().to_string();
+            let mut args: Vec<String> = vec![
+                "--no-open".into(),
+                "--port".into(),
+                "0".into(),
+                "--token".into(),
+                token.clone(),
+                "--watch-stdin".into(),
+                "--parent-pid".into(),
+                parent_pid,
+            ];
+            if let Some(data) = portable_data_dir() {
+                let cases = data.join("cases");
+                let _ = std::fs::create_dir_all(&cases);
+                let state = data.join("forlite").join("active.json");
+                args.push("--cases-dir".into());
+                args.push(cases.to_string_lossy().to_string());
+                args.push("--state-file".into());
+                args.push(state.to_string_lossy().to_string());
+            }
             let (mut rx, child) = app
                 .shell()
                 .sidecar("forlite-server")
                 .map_err(|e| format!("forlite-server sidecar not found: {e}"))?
-                .args([
-                    "--no-open",
-                    "--port",
-                    "0",
-                    "--token",
-                    &token,
-                    "--watch-stdin",
-                    "--parent-pid",
-                    &parent_pid,
-                ])
+                .args(args)
                 .kill_on_drop(false)
                 .spawn()?;
             *setup_state.lock().unwrap() = Some(child);

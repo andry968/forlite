@@ -3,7 +3,7 @@ import { api, type UpdateCheck } from "./api";
 export const REPO_URL = "https://github.com/andry968/forlite";
 export const OFFLINE_UPDATE_MESSAGE = "You need to be online to check for updates.";
 
-export type InstallMode = "appimage" | "deb" | "dev" | "web";
+export type InstallMode = "appimage" | "deb" | "nsis" | "portable" | "dev" | "web";
 
 export type UpdateNotice = {
   version: string;
@@ -27,6 +27,8 @@ export async function installMode(): Promise<InstallMode> {
     const m = await invoke<string>("install_mode");
     if (m === "appimage") return "appimage";
     if (m === "deb") return "deb";
+    if (m === "nsis") return "nsis";
+    if (m === "portable") return "portable";
     return "dev";
   } catch {
     return "deb";

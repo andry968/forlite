@@ -9,7 +9,91 @@ permissions:
   contents: read
 
 jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop/src-tauri -> target
+
+      - name: Build web frontend
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Build server and MCP binaries
+        run: |
+          cargo build --workspace --release --bin forlite-server --bin forlite-mcp
+          New-Item -ItemType Directory -Force desktop/src-tauri/binaries | Out-Null
+          Copy-Item target/release/forlite-server.exe desktop/src-tauri/binaries/forlite-server-x86_64-pc-windows-msvc.exe
+          Copy-Item target/release/forlite-mcp.exe desktop/src-tauri/binaries/forlite-mcp-x86_64-pc-windows-msvc.exe
+
+      - name: Build Tauri desktop (NSIS + updater signature)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cd desktop
+          npm ci
+          npx tauri build
+
+      - name: Prepare Windows release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $nsisDir = "desktop/src-tauri/target/release/bundle/nsis"
+          $setup = Get-ChildItem $nsisDir -Filter "*setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer not found in $nsisDir" }
+          $sig = Get-ChildItem $nsisDir -Filter "*.exe.sig" | Select-Object -First 1
+          if (-not $sig) { throw "NSIS updater signature not found in $nsisDir" }
+
+          $desktopCandidates = @(
+            "desktop/src-tauri/target/release/forlite-desktop.exe",
+            "desktop/src-tauri/target/release/Forlite.exe"
+          )
+          $desktopExe = $desktopCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $desktopExe) { throw "desktop executable not found" }
+
+          New-Item -ItemType Directory -Force dist-windows/portable | Out-Null
+          Copy-Item $desktopExe "dist-windows/portable/forlite-desktop.exe"
+          Copy-Item "target/release/forlite-server.exe" "dist-windows/portable/forlite-server.exe"
+          Copy-Item "target/release/forlite-mcp.exe" "dist-windows/portable/forlite-mcp.exe"
+          New-Item -ItemType File -Force "dist-windows/portable/portable" | Out-Null
+          Compress-Archive -Path "dist-windows/portable/*" -DestinationPath "dist-windows/Forlite_${version}_windows-x64-portable.zip"
+
+          $setupName = $setup.Name
+          Copy-Item $setup.FullName "dist-windows/$setupName"
+          Copy-Item $sig.FullName "dist-windows/$setupName.sig"
+
+          "windows_setup_name=$setupName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        id: assets
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist-windows/*
+          retention-days: 1
+
   release:
+    needs: build-windows
     runs-on: ubuntu-22.04
     environment: release
     permissions:
@@ -39,6 +123,12 @@ jobs:
           workspaces: |
             . -> target
             desktop/src-tauri -> target
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: windows-release
 
       - name: Build web frontend
         run: |
@@ -81,13 +171,20 @@ jobs:
           (cd desktop && npx tauri signer sign --app-version "$VERSION" "../${DEB}")
           DEB_SIG="${DEB}.sig"
           test -f "$DEB_SIG"
+          WIN_SETUP=$(find windows-release -maxdepth 1 -name '*setup.exe' | head -n1)
+          test -n "$WIN_SETUP"
+          WIN_SIG="${WIN_SETUP}.sig"
+          test -f "$WIN_SIG"
           APPIMAGE_NAME=$(basename "$APPIMAGE")
           DEB_NAME=$(basename "$DEB")
+          WIN_NAME=$(basename "$WIN_SETUP")
           URL="https://github.com/andry968/forlite/releases/download/${TAG}/${APPIMAGE_NAME}"
           DEB_URL="https://github.com/andry968/forlite/releases/download/${TAG}/${DEB_NAME}"
+          WIN_URL="https://github.com/andry968/forlite/releases/download/${TAG}/${WIN_NAME}"
           DEB_SIG_B64=$(base64 -w0 "$DEB_SIG")
           mkdir -p dist-release
           cp "$APPIMAGE" "$DEB" dist-release/
+          cp windows-release/* dist-release/
           find desktop/src-tauri/target/release/bundle -maxdepth 3 -name '*.sig' -exec cp {} dist-release/ \;
           jq -n \
             --arg version "$VERSION" \
@@ -97,13 +194,16 @@ jobs:
             --arg url "$URL" \
             --arg deb_signature "$DEB_SIG_B64" \
             --arg deb_url "$DEB_URL" \
-            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"linux-x86_64": {signature: $signature, url: $url}}, deb: {signature: $deb_signature, url: $deb_url}}' \
+            --arg win_signature "$(cat "$WIN_SIG")" \
+            --arg win_url "$WIN_URL" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"linux-x86_64": {signature: $signature, url: $url}, "windows-x86_64": {signature: $win_signature, url: $win_url}}, deb: {signature: $deb_signature, url: $deb_url}}' \
             > dist-release/latest.json
           cp dist-release/latest.json latest.json
           {
             echo "version=${VERSION}"
             echo "appimage_name=${APPIMAGE_NAME}"
             echo "deb_name=${DEB_NAME}"
+            echo "windows_setup_name=${WIN_NAME}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release and upload assets
@@ -113,7 +213,7 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" dist-release/* \
             --title "Forlite ${GITHUB_REF_NAME}" \
-            --notes "Forlite desktop release ${GITHUB_REF_NAME} (Linux x86_64)." \
+            --notes "Forlite desktop release ${GITHUB_REF_NAME} (Linux x86_64 and Windows 11 x64: NSIS installer + portable zip)." \
             --verify-tag
 
       - name: Upload latest.json for Pages
@@ -145,7 +245,7 @@ jobs:
         run: |
           rm -rf _site
           mkdir -p _site
-          cp landing/index.html landing/icon.png landing/favicon.png _site/
+          cp landing/index.html landing/icon.png landing/favicon.png landing/shot-*.webp _site/
           cp /tmp/pages-latest/latest.json _site/latest.json
 
       - uses: actions/configure-pages@v5

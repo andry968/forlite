@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   api,
   apiText,
@@ -43,14 +43,24 @@ import {
   u,
 } from "./util";
 import { Dropdown } from "./Dropdown";
+import { useListNav, VirtualTable } from "./virtual";
 
 const rowProps = (fn: () => void) => ({
   tabIndex: 0,
-  onClick: fn,
+  onClick: (e: ReactMouseEvent<HTMLElement>) => {
+    fn();
+    // A mouse click must not leave a keyboard focus ring on the row. After
+    // the selection moves from the keyboard (e.g. PageUp in Timeline), the
+    // old clicked row would otherwise keep a focus outline.
+    e.currentTarget.blur();
+  },
   onKeyDown: (e: React.KeyboardEvent) => {
+    // The list keyboard handler already opened the cursor row.
+    if (e.defaultPrevented) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       fn();
+      (e.currentTarget as HTMLElement).blur();
     }
   },
 });
@@ -67,20 +77,51 @@ function seeInMainItem(node: Node | null, seeInMain: (n: Node) => void, disabled
   };
 }
 
+function downloadItem(node: Node | null, onDownload: (n: Node) => void, disabledReason?: string): MenuItem {
+  if (!node) {
+    return { label: "Download file", disabled: true, title: disabledReason ?? "No file is linked to this item" };
+  }
+  return {
+    label: node.kind === KIND_DIR ? "Download folder" : "Download file",
+    onClick: () => onDownload(node),
+  };
+}
+
+// A row is highlighted only when it is the file currently shown in the
+// preview. Matching by node id (falling back to volume + path) keeps every
+// tab in sync without a second keyboard-cursor highlight layer.
+function matchesSelected(
+  selected: { node: Node; volumeId: number } | null,
+  volumeId: number | undefined,
+  nodeId: number | undefined,
+  path: string | undefined | null
+): boolean {
+  if (!selected) return false;
+  if (volumeId != null && selected.volumeId !== volumeId) return false;
+  if (nodeId != null && nodeId > 0 && selected.node.id > 0) {
+    return selected.node.id === nodeId;
+  }
+  return !!path && selected.node.path === path;
+}
+
 // ---------------- Search ----------------
 
-export function SearchView({
+export const SearchView = memo(function SearchView({
   results,
   mode,
   onOpen,
   seeInMain,
   openMenu,
+  selected,
+  onDownload,
 }: {
   results: Node[] | null;
   mode: "file" | "content" | "all";
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
+  selected: { node: Node; volumeId: number } | null;
+  onDownload: (n: Node) => void;
 }) {
   if (results === null) return <div className="muted pad">Searching…</div>;
   if (results.length === 0)
@@ -90,55 +131,61 @@ export function SearchView({
       </div>
     );
   return (
-    <div
-      className="tablewrap"
-      data-scope="search"
-      onContextMenu={(e) => openMenu(e)}
-    >
-      <div className="result-head">{results.length} results</div>
-      <table className="tbl">
+    <VirtualTable
+      count={results.length}
+      colSpan={3}
+      rowHeight={53}
+      className="search-tbl"
+      wrapProps={{ "data-scope": "search", onContextMenu: (e) => openMenu(e) }}
+      beforeTable={<div className="result-head">{results.length} results</div>}
+      colgroup={
         <colgroup>
           <col />
           <col className="col-size" />
           <col className="col-src" />
         </colgroup>
-        <thead>
-          <tr>
-            <th>Path</th>
-            <th className="num">Size</th>
-            <th>Source</th>
+      }
+      head={
+        <tr>
+          <th>Path</th>
+          <th className="num">Size</th>
+          <th>Source</th>
+        </tr>
+      }
+      renderRow={(i) => {
+        const n = results[i];
+        return (
+          <tr
+            key={`${n.source_id}-${n.volume_id}-${n.id}-${n.path}`}
+            className={
+              "row" +
+              (n.deleted ? " deleted" : "") +
+              (matchesSelected(selected, n.volume_id, n.id, n.path) ? " selected" : "")
+            }
+            {...rowProps(() => onOpen(n))}
+            onContextMenu={(e) =>
+              openMenu(e, {
+                copyPath: n.path,
+                extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+              })
+            }
+          >
+            <td className="namecell">
+              <div className="name-line">
+                {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
+                <span className="path-text" title={n.path}>{n.path}</span>
+                {n.deleted && <span className="tag-del">deleted</span>}
+              </div>
+              {n.snippet && <div className="snippet">{n.snippet}</div>}
+            </td>
+            <td className="num">{n.kind === KIND_DIR ? "—" : fmtSize(n.size)}</td>
+            <td className="mono">#{n.source_id}</td>
           </tr>
-        </thead>
-        <tbody>
-          {results.map((n) => (
-            <tr
-              key={`${n.source_id}-${n.volume_id}-${n.id}-${n.path}`}
-              className={"row" + (n.deleted ? " deleted" : "")}
-              {...rowProps(() => onOpen(n))}
-              onContextMenu={(e) =>
-                openMenu(e, {
-                  copyText: n.path,
-                  extra: [seeInMainItem(n, seeInMain)],
-                })
-              }
-            >
-              <td className="namecell">
-                <div className="name-line">
-                  {n.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                  <span className="path-text" title={n.path}>{n.path}</span>
-                  {n.deleted && <span className="tag-del">deleted</span>}
-                </div>
-                {n.snippet && <div className="snippet">{n.snippet}</div>}
-              </td>
-              <td className="num">{n.kind === KIND_DIR ? "—" : fmtSize(n.size)}</td>
-              <td className="mono">#{n.source_id}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        );
+      }}
+    />
   );
-}
+});
 
 // ---------------- Timeline ----------------
 
@@ -438,126 +485,8 @@ function ClusterChart({
 }
 
 
-// Up/Down/Enter navigation for list panels (Timeline List, Artifacts,
-// Annotations, Triage). Rows are plain rendered DOM, so query the active
-// list, move a visual cursor, scroll it into view, and activate the row
-// so files open in the right preview pane.
-function useDomListNav(active: boolean, selector: string) {
-  const cursorRef = useRef(-1);
-  const prevRef = useRef<HTMLElement | null>(null);
-  const selectorRef = useRef(selector);
-  selectorRef.current = selector;
-
-  useEffect(() => {
-    prevRef.current?.classList.remove("kbd-sel");
-    prevRef.current = null;
-    cursorRef.current = -1;
-  }, [selector, active]);
-
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.tagName === "SELECT" ||
-          t.isContentEditable)
-      ) {
-        return;
-      }
-      if (document.querySelector(".modal-backdrop")) return;
-      const rows = Array.from(document.querySelectorAll<HTMLElement>(selectorRef.current)).filter(
-        (el) => el.offsetParent !== null
-      );
-      if (rows.length === 0) return;
-      const curFromDom = () => {
-        const sel = rows.findIndex((r) => r.classList.contains("selected"));
-        if (sel >= 0) return sel;
-        const kbd = rows.findIndex((r) => r.classList.contains("kbd-sel"));
-        if (kbd >= 0) return kbd;
-        return cursorRef.current;
-      };
-      if (e.key === "Enter") {
-        const cur = curFromDom();
-        if (cur >= 0 && cur < rows.length) {
-          e.preventDefault();
-          rows[cur].click();
-        }
-        return;
-      }
-      e.preventDefault();
-      prevRef.current?.classList.remove("kbd-sel");
-      let idx = curFromDom();
-      if (idx < 0 || idx >= rows.length) {
-        idx = e.key === "ArrowDown" ? 0 : rows.length - 1;
-      } else {
-        idx = e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
-      }
-      cursorRef.current = idx;
-      const row = rows[idx];
-      row.classList.add("kbd-sel");
-      prevRef.current = row;
-      row.scrollIntoView({ block: "nearest" });
-      row.click();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [active]);
-}
-
-
-export function TimelineView({
-  events,
-  mode,
-  onModeChange,
-  cluster,
-  clusterLoading,
-  clusterErr,
-  range,
-  onDrill,
-  onRangeChange,
-  onClearRange,
-  onOpen,
-  seeInMain,
-  openMenu,
-  kbdActive,
-  selected,
-}: {
-  events: TimelineEvent[] | null;
-  mode: "list" | "cluster";
-  onModeChange: (m: "list" | "cluster") => void;
-  cluster: TimelineCluster | null;
-  clusterLoading: boolean;
-  clusterErr: string | null;
-  range: { from: number; to: number } | null;
-  onDrill: (from: number, to: number) => void;
-  onRangeChange: (from: number, to: number) => void;
-  onClearRange: () => void;
-  onOpen: (n: Node) => void;
-  seeInMain: (n: Node) => void;
-  openMenu: OpenMenu;
-  kbdActive: boolean;
-  selected: { node: Node; volumeId: number } | null;
-}) {
-  useDomListNav(kbdActive && mode === "list", '[data-scope="timeline"] .row');
-  const [fromInput, setFromInput] = useState(range ? toLocalInput(range.from) : "");
-  const [toInput, setToInput] = useState(range ? toLocalInput(range.to) : "");
-  useEffect(() => {
-    setFromInput(range ? toLocalInput(range.from) : "");
-    setToInput(range ? toLocalInput(range.to) : "");
-  }, [range?.from, range?.to]);
-  const applyFrom = fromLocalInput(fromInput);
-  const applyTo = fromLocalInput(toInput);
-  const rangeValid = applyFrom != null && applyTo != null && applyFrom <= applyTo;
-  const applyRange = () => {
-    if (applyFrom == null || applyTo == null || applyFrom > applyTo) return;
-    onRangeChange(applyFrom, applyTo);
-  };
-  const toNode = (ev: TimelineEvent): Node => ({
+function timelineToNode(ev: TimelineEvent): Node {
+  return {
     id: ev.node_id,
     inode: ev.inode,
     name: ev.name,
@@ -574,7 +503,181 @@ export function TimelineView({
     deleted: ev.deleted,
     volume_id: ev.volume_id,
     source_id: ev.source_id,
+  };
+}
+
+// M15.2: Timeline List is virtualized and keeps its own keyboard cursor.
+// Arrow keys move the cursor (and follow with the preview); Enter opens it.
+function TimelineList({
+  events,
+  onOpen,
+  seeInMain,
+  openMenu,
+  onDownload,
+  kbdActive,
+  autoOpen,
+  selected,
+}: {
+  events: TimelineEvent[];
+  onOpen: (n: Node) => void;
+  seeInMain: (n: Node) => void;
+  openMenu: OpenMenu;
+  onDownload: (n: Node) => void;
+  kbdActive: boolean;
+  autoOpen: boolean;
+  selected: { node: Node; volumeId: number } | null;
+}) {
+  const scrollRef = useRef<((i: number) => void) | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const selectedIndex = useMemo(() => {
+    if (!selected) return -1;
+    return events.findIndex((ev) =>
+      matchesSelected(selected, ev.volume_id, ev.node_id, ev.path)
+    );
+  }, [events, selected]);
+  const { cursor, setCursor } = useListNav(kbdActive, events.length, {
+    onActivate: (i) => {
+      const ev = events[i];
+      if (ev) onOpen(timelineToNode(ev));
+    },
+    scrollTo: (i) => scrollRef.current?.(i),
+    selectedIndex,
+    selectedItemMatches: (i) => {
+      const ev = events[i];
+      return !!ev && matchesSelected(selected, ev.volume_id, ev.node_id, ev.path);
+    },
+    resetKey: "timeline",
+    autoOpen,
+    onPageScroll: (dir) => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const page = Math.max(120, el.clientHeight - 34);
+      el.scrollTop = Math.max(
+        0,
+        Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + dir * page)
+      );
+    },
   });
+  return (
+    <VirtualTable
+      count={events.length}
+      colSpan={4}
+      rowHeight={34}
+      className="timeline-tbl"
+      cursor={cursor}
+      scrollerRef={wrapRef}
+      attachScrollerRef
+      registerScrollRef={scrollRef}
+      wrapProps={{ "data-scope": "timeline", onContextMenu: (e) => openMenu(e) }}
+      beforeTable={<div className="result-head">{events.length} events (newest modified first)</div>}
+      colgroup={
+        <colgroup>
+          <col className="col-time" />
+          <col />
+          <col className="col-size" />
+          <col className="col-src" />
+        </colgroup>
+      }
+      head={
+        <tr>
+          <th>Time</th>
+          <th>Name / Path</th>
+          <th className="num">Size</th>
+          <th>Source</th>
+        </tr>
+      }
+      renderRow={(i, kbd) => {
+        const ev = events[i];
+        const n = timelineToNode(ev);
+        return (
+          <tr
+            key={`${ev.volume_id}-${ev.node_id}`}
+            className={
+              "row" +
+              (ev.deleted ? " deleted" : "") +
+              (kbd ? " kbd-sel" : "")
+            }
+            {...rowProps(() => {
+              setCursor(i);
+              onOpen(n);
+            })}
+            onContextMenu={(e) =>
+              openMenu(e, {
+                copyName: ev.name,
+                copyPath: ev.path,
+                extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+              })
+            }
+          >
+            <td className="mono nowrap tl-time" title={fmtTimeFull(ev.mtime)}>{fmtTime(ev.mtime)}</td>
+            <td className="namecell">
+              <div className="name-line">
+                {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
+                <span className="path-text" title={ev.path}>
+                  {ev.path}
+                </span>
+                {ev.deleted && <span className="tag-del">deleted</span>}
+              </div>
+            </td>
+            <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
+            <td className="mono">#{ev.source_id}</td>
+          </tr>
+        );
+      }}
+    />
+  );
+}
+
+export const TimelineView = memo(function TimelineView({
+  events,
+  mode,
+  onModeChange,
+  cluster,
+  clusterLoading,
+  clusterErr,
+  range,
+  onDrill,
+  onRangeChange,
+  onClearRange,
+  onOpen,
+  seeInMain,
+  openMenu,
+  onDownload,
+  kbdActive,
+  autoOpen,
+  selected,
+}: {
+  events: TimelineEvent[] | null;
+  mode: "list" | "cluster";
+  onModeChange: (m: "list" | "cluster") => void;
+  cluster: TimelineCluster | null;
+  clusterLoading: boolean;
+  clusterErr: string | null;
+  range: { from: number; to: number } | null;
+  onDrill: (from: number, to: number) => void;
+  onRangeChange: (from: number, to: number) => void;
+  onClearRange: () => void;
+  onOpen: (n: Node) => void;
+  seeInMain: (n: Node) => void;
+  openMenu: OpenMenu;
+  onDownload: (n: Node) => void;
+  kbdActive: boolean;
+  autoOpen: boolean;
+  selected: { node: Node; volumeId: number } | null;
+}) {
+  const [fromInput, setFromInput] = useState(range ? toLocalInput(range.from) : "");
+  const [toInput, setToInput] = useState(range ? toLocalInput(range.to) : "");
+  useEffect(() => {
+    setFromInput(range ? toLocalInput(range.from) : "");
+    setToInput(range ? toLocalInput(range.to) : "");
+  }, [range?.from, range?.to]);
+  const applyFrom = fromLocalInput(fromInput);
+  const applyTo = fromLocalInput(toInput);
+  const rangeValid = applyFrom != null && applyTo != null && applyFrom <= applyTo;
+  const applyRange = () => {
+    if (applyFrom == null || applyTo == null || applyFrom > applyTo) return;
+    onRangeChange(applyFrom, applyTo);
+  };
   return (
     <div className="timeline-wrap">
       <div className="triage-toolbar timeline-toolbar">
@@ -674,87 +777,25 @@ export function TimelineView({
             : "No files with a modified time (or all are deleted/outside the range)."}
         </div>
       ) : (
-        <div
-          className="tablewrap"
-          data-scope="timeline"
-          onContextMenu={(e) => openMenu(e)}
-        >
-          <div className="result-head">{events.length} events (newest modified first)</div>
-          <table className="tbl timeline-tbl">
-            <colgroup>
-              <col className="col-time" />
-              <col />
-              <col className="col-size" />
-              <col className="col-src" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Name / Path</th>
-                <th className="num">Size</th>
-                <th>Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.map((ev) => {
-                const n = toNode(ev);
-                const isSelected =
-                  selected != null &&
-                  selected.volumeId === ev.volume_id &&
-                  selected.node.id === ev.node_id;
-                return (
-                  <tr
-                    key={`${ev.volume_id}-${ev.node_id}`}
-                    className={
-                      "row" + (ev.deleted ? " deleted" : "") + (isSelected ? " selected" : "")
-                    }
-                    {...rowProps(() => onOpen(n))}
-                    onContextMenu={(e) =>
-                      openMenu(e, {
-                        copyText: `${fmtTime(ev.mtime)}  ${ev.path}  ${fmtSize(ev.size)}  #${ev.source_id}`,
-                        extra: [seeInMainItem(n, seeInMain)],
-                      })
-                    }
-                  >
-                    <td className="mono nowrap tl-time" title={fmtTimeFull(ev.mtime)}>{fmtTime(ev.mtime)}</td>
-                    <td className="namecell">
-                      <div className="name-line">
-                        {ev.kind === KIND_DIR ? <FolderIcon /> : <FileIcon />}
-                        <span className="path-text" title={ev.path}>
-                          {ev.path}
-                        </span>
-                        {ev.deleted && <span className="tag-del">deleted</span>}
-                      </div>
-                    </td>
-                    <td className="num">{ev.kind === KIND_DIR ? "—" : fmtSize(ev.size)}</td>
-                    <td className="mono">#{ev.source_id}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <TimelineList
+          events={events}
+          onOpen={onOpen}
+          seeInMain={seeInMain}
+          openMenu={openMenu}
+          onDownload={onDownload}
+          kbdActive={kbdActive && mode === "list"}
+          autoOpen={autoOpen}
+          selected={selected}
+        />
       )}
     </div>
   );
-}
+});
 
 // ---------------- Tags ----------------
 
-export function TagsView({
-  tags,
-  onOpen,
-  seeInMain,
-  openMenu,
-}: {
-  tags: Tag[] | null;
-  onOpen: (n: Node) => void;
-  seeInMain: (n: Node) => void;
-  openMenu: OpenMenu;
-}) {
-  if (tags === null) return <div className="muted pad">Loading tags…</div>;
-  if (tags.length === 0) return <div className="muted pad">No tags yet. Add one from the file preview panel.</div>;
-  const toNode = (t: Tag): Node => ({
+function tagToNode(t: Tag): Node {
+  return {
     id: t.node_id,
     inode: 0,
     name: t.name ?? t.path?.split("/").pop() ?? "",
@@ -768,7 +809,28 @@ export function TagsView({
     deleted: !!t.deleted,
     volume_id: t.volume_id,
     source_id: t.source_id,
-  });
+  };
+}
+
+function TagsView({
+  tags,
+  onActivate,
+  seeInMain,
+  openMenu,
+  cursor,
+  onDownload,
+  onRemoveTag,
+}: {
+  tags: Tag[] | null;
+  onActivate: (i: number) => void;
+  seeInMain: (n: Node) => void;
+  openMenu: OpenMenu;
+  cursor?: number | null;
+  onDownload: (n: Node) => void;
+  onRemoveTag: (tagId: number) => void;
+}) {
+  if (tags === null) return <div className="muted pad">Loading tags…</div>;
+  if (tags.length === 0) return <div className="muted pad">No tags yet. Add one from the file preview panel.</div>;
   return (
     <div
       className="tablewrap"
@@ -790,17 +852,28 @@ export function TagsView({
           </tr>
         </thead>
         <tbody>
-          {tags.map((t) => {
-            const n = toNode(t);
+          {tags.map((t, i) => {
+            const n = tagToNode(t);
             return (
               <tr
                 key={t.id}
-                className={"row" + (t.deleted ? " deleted" : "")}
-                {...rowProps(() => onOpen(n))}
+                id={`ann-nav-${i}`}
+                className={"row" + (t.deleted ? " deleted" : "") + (cursor === i ? " kbd-sel" : "")}
+                {...rowProps(() => onActivate(i))}
                 onContextMenu={(e) =>
                   openMenu(e, {
-                    copyText: `${t.label}  ${t.path ?? ""}  #${t.source_id ?? ""}`,
-                    extra: [seeInMainItem(n, seeInMain)],
+                    copyText: t.label,
+                    copyPath: t.path ?? undefined,
+                    extra: [
+                      downloadItem(n, onDownload),
+                      seeInMainItem(n, seeInMain),
+                      {
+                        label: "Delete tag",
+                        onClick: () => {
+                          if (window.confirm("Delete this tag?")) onRemoveTag(t.id);
+                        },
+                      },
+                    ],
                   })
                 }
               >
@@ -844,7 +917,7 @@ function noteToNode(nt: Note): Node {
   };
 }
 
-export function AnnotationsView({
+export const AnnotationsView = memo(function AnnotationsView({
   tags,
   notes,
   notesLoading,
@@ -862,7 +935,11 @@ export function AnnotationsView({
   onCaseNoteDraft,
   onSaveCaseNote,
   onDeleteNote,
+  onDownload,
+  onRemoveTag,
+  selected,
   kbdActive,
+  autoOpen,
 }: {
   tags: Tag[] | null;
   notes: Note[] | null;
@@ -881,12 +958,48 @@ export function AnnotationsView({
   onCaseNoteDraft: (v: string) => void;
   onSaveCaseNote: () => void;
   onDeleteNote: (id: number) => void;
+  onDownload: (n: Node) => void;
+  onRemoveTag: (tagId: number) => void;
+  selected: { node: Node; volumeId: number } | null;
   kbdActive: boolean;
+  autoOpen: boolean;
 }) {
-  useDomListNav(
-    kbdActive,
-    tab === "tags" ? '[data-scope="tags"] .row' : '[data-scope="notes"] .row'
-  );
+  const navCount = tab === "tags" ? (tags?.length ?? 0) : (notes?.length ?? 0);
+  const tagSelectedIndex = tags
+    ? tags.findIndex((t) => matchesSelected(selected, t.volume_id, t.node_id, t.path))
+    : -1;
+  const noteSelectedIndex = notes
+    ? notes.findIndex((nt) => matchesSelected(selected, nt.volume_id, nt.node_id, nt.path))
+    : -1;
+  const selectedIndex = tab === "tags" ? tagSelectedIndex : noteSelectedIndex;
+  const openAt = (i: number) => {
+    if (tab === "tags") {
+      const t = tags?.[i];
+      if (t) onOpen(tagToNode(t));
+    } else {
+      const nt = notes?.[i];
+      if (nt) onOpen(noteToNode(nt));
+    }
+  };
+  const { cursor, setCursor } = useListNav(kbdActive, navCount, {
+    onActivate: openAt,
+    scrollTo: (i) => document.getElementById(`ann-nav-${i}`)?.scrollIntoView({ block: "nearest" }),
+    selectedIndex,
+    selectedItemMatches: (i) => {
+      if (tab === "tags") {
+        const t = tags?.[i];
+        return !!t && matchesSelected(selected, t.volume_id, t.node_id, t.path);
+      }
+      const nt = notes?.[i];
+      return !!nt && matchesSelected(selected, nt.volume_id, nt.node_id, nt.path);
+    },
+    resetKey: tab,
+    autoOpen,
+  });
+  const openIndex = (i: number) => {
+    setCursor(i);
+    openAt(i);
+  };
   return (
     <div className="annotations-wrap">
       <div className="triage-toolbar annotations-toolbar">
@@ -919,7 +1032,15 @@ export function AnnotationsView({
       </div>
 
       {tab === "tags" ? (
-        <TagsView tags={tags} onOpen={onOpen} seeInMain={seeInMain} openMenu={openMenu} />
+        <TagsView
+          tags={tags}
+          onActivate={openIndex}
+          seeInMain={seeInMain}
+          openMenu={openMenu}
+          cursor={cursor}
+          onDownload={onDownload}
+          onRemoveTag={onRemoveTag}
+        />
       ) : (
         <div className="ann-notes">
           <section className="ann-case-note">
@@ -975,17 +1096,20 @@ export function AnnotationsView({
                   </tr>
                 </thead>
                 <tbody>
-                  {notes.map((nt) => {
+                  {notes.map((nt, i) => {
                     const n = noteToNode(nt);
                     return (
                       <tr
                         key={nt.id}
-                        className={"row" + (nt.deleted ? " deleted" : "")}
-                        {...rowProps(() => onOpen(n))}
+                        id={`ann-nav-${i}`}
+                        className={"row" + (nt.deleted ? " deleted" : "") + (cursor === i ? " kbd-sel" : "")}
+                        {...rowProps(() => openIndex(i))}
                         onContextMenu={(e) =>
                           openMenu(e, {
-                            copyText: `${nt.path ?? ""}\n${nt.body}`,
+                            copyName: nt.name ?? undefined,
+                            copyPath: nt.path ?? undefined,
                             extra: [
+                              downloadItem(n, onDownload),
                               seeInMainItem(n, seeInMain),
                               {
                                 label: "Delete note",
@@ -1018,11 +1142,11 @@ export function AnnotationsView({
       )}
     </div>
   );
-}
+});
 
 // ---------------- Triage ----------------
 
-export function TriageView({
+export const TriageView = memo(function TriageView({
   res,
   busy,
   quick,
@@ -1033,7 +1157,10 @@ export function TriageView({
   onOpen,
   seeInMain,
   openMenu,
+  onDownload,
   kbdActive,
+  autoOpen,
+  selected,
 }: {
   res: TriageReport | null;
   busy: boolean;
@@ -1045,9 +1172,11 @@ export function TriageView({
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
+  onDownload: (n: Node) => void;
   kbdActive: boolean;
+  autoOpen: boolean;
+  selected: { node: Node; volumeId: number } | null;
 }) {
-  useDomListNav(kbdActive, '[data-scope="triage"] .triage-row.clickable');
   const findingNode = (
     source_id: number,
     volume_id: number,
@@ -1094,18 +1223,77 @@ export function TriageView({
   const allFlags = res?.flags ?? [];
   const flags = allFlags.filter((f) => (f.confidence ?? "high") === "high");
   const flagCandidates = allFlags.filter((f) => f.confidence === "candidate");
-  const renderFlagRow = (f: FlagFinding, i: number, candidate = false) => {
+  const navActions: (() => void)[] = [];
+  const navTargets: { volumeId: number; nodeId?: number; path: string }[] = [];
+  const nextNav = (
+    fn: (() => void) | null,
+    volumeId: number,
+    nodeId: number | undefined,
+    path: string
+  ) => {
+    if (!fn) return -1;
+    navActions.push(fn);
+    navTargets.push({ volumeId, nodeId, path });
+    return navActions.length - 1;
+  };
+  const flagNav = flags.map((f) => {
+    const n = flagNode(f);
+    return n ? nextNav(() => openFlag(f), n.volume_id ?? f.volume_id, n.id ?? undefined, n.path) : -1;
+  });
+  const candNav = flagCandidates.map((f) => {
+    const n = flagNode(f);
+    return n ? nextNav(() => openFlag(f), n.volume_id ?? f.volume_id, n.id ?? undefined, n.path) : -1;
+  });
+  const suspNav = (res?.suspicious ?? []).map((n) =>
+    nextNav(() => openName(n), n.volume_id, n.node_id, n.path)
+  );
+  const mismatchNav = mismatch.map((m) =>
+    nextNav(() => openMismatch(m), m.volume_id, m.node_id, m.path)
+  );
+  const encNav = encrypted.map((e) =>
+    nextNav(() => openEncrypted(e), e.volume_id, e.node_id, e.path)
+  );
+  const intNav = interesting.map((n) =>
+    nextNav(() => openName(n), n.volume_id, n.node_id, n.path)
+  );
+  const delNav = (res?.deleted ?? []).map((d) =>
+    nextNav(() => openDeleted(d), d.volume_id, d.node_id, d.path)
+  );
+  const selectedIndex = selected
+    ? navTargets.findIndex((t) => matchesSelected(selected, t.volumeId, t.nodeId, t.path))
+    : -1;
+  const { cursor, setCursor } = useListNav(kbdActive, navActions.length, {
+    onActivate: (i) => navActions[i]?.(),
+    scrollTo: (i) => document.getElementById(`triage-nav-${i}`)?.scrollIntoView({ block: "nearest" }),
+    selectedIndex,
+    selectedItemMatches: (i) => {
+      const t = navTargets[i];
+      return !!t && matchesSelected(selected, t.volumeId, t.nodeId, t.path);
+    },
+    resetKey: "triage",
+    autoOpen,
+  });
+  const clickNav = (i: number, fn: () => void) => {
+    setCursor(i);
+    fn();
+  };
+  const renderFlagRow = (f: FlagFinding, i: number, candidate = false, navIdx = -1) => {
     const n = flagNode(f);
     return (
       <div
         key={`${f.value}-${i}`}
-        className={"triage-row" + (n ? " clickable" : "")}
-        {...(n ? rowProps(() => openFlag(f)) : {})}
+        id={navIdx >= 0 ? `triage-nav-${navIdx}` : undefined}
+        className={
+          "triage-row" +
+          (n ? " clickable" : "") +
+          (navIdx >= 0 && cursor === navIdx ? " kbd-sel" : "")
+        }
+        {...(n ? rowProps(() => clickNav(navIdx, () => openFlag(f))) : {})}
         title={n ? "Click to open the file" : ""}
         onContextMenu={(e) =>
           openMenu(e, {
             copyText: f.value,
-            extra: [seeInMainItem(n, seeInMain)],
+            extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
           })
         }
       >
@@ -1166,7 +1354,7 @@ export function TriageView({
           <div className="triage-sec">
             <h3>Flags ({flags.length})</h3>
             {flags.length === 0 && <div className="muted small pad">(no flags found)</div>}
-            {flags.map((f, i) => renderFlagRow(f, i))}
+            {flags.map((f, i) => renderFlagRow(f, i, false, flagNav[i]))}
           </div>
           <div className="triage-sec">
             <h3>Flag candidates ({flagCandidates.length})</h3>
@@ -1174,23 +1362,26 @@ export function TriageView({
               Possible `prefix{"{body}"}` patterns from unknown prefixes. Verify before treating as flags.
             </div>
             {flagCandidates.length === 0 && <div className="muted small pad">(no flag candidates)</div>}
-            {flagCandidates.map((f, i) => renderFlagRow(f, i, true))}
+            {flagCandidates.map((f, i) => renderFlagRow(f, i, true, candNav[i]))}
           </div>
           <div className="triage-sec">
             <h3>Suspicious names ({res.suspicious.length})</h3>
             {res.suspicious.length === 0 && <div className="muted small pad">(no suspicious names)</div>}
             {res.suspicious.map((n, i) => {
               const node = findingNode(n.source_id, n.volume_id, n.path, n.node_id, n.deleted, n.size);
+              const navIdx = suspNav[i];
               return (
                 <div
                   key={`${n.node_id}-${i}`}
-                  className="triage-row clickable"
-                  {...rowProps(() => openName(n))}
+                  id={`triage-nav-${navIdx}`}
+                  className={"triage-row clickable" + (cursor === navIdx ? " kbd-sel" : "")}
+                  {...rowProps(() => clickNav(navIdx, () => openName(n)))}
                   title="Click to open the file"
                   onContextMenu={(e) =>
                     openMenu(e, {
-                      copyText: `${n.reason}  src${n.source_id}:${n.path}`,
-                      extra: [seeInMainItem(node, seeInMain)],
+                      copyName: n.name,
+                      copyPath: n.path,
+                      extra: [downloadItem(node, onDownload), seeInMainItem(node, seeInMain)],
                     })
                   }
                 >
@@ -1209,16 +1400,19 @@ export function TriageView({
             {mismatch.length === 0 && <div className="muted small pad">(no extension mismatch)</div>}
             {mismatch.map((m, i) => {
               const node = findingNode(m.source_id, m.volume_id, m.path, m.node_id, m.deleted, m.size);
+              const navIdx = mismatchNav[i];
               return (
                 <div
                   key={`${m.node_id}-${i}`}
-                  className="triage-row clickable"
-                  {...rowProps(() => openMismatch(m))}
+                  id={`triage-nav-${navIdx}`}
+                  className={"triage-row clickable" + (cursor === navIdx ? " kbd-sel" : "")}
+                  {...rowProps(() => clickNav(navIdx, () => openMismatch(m)))}
                   title="Click to open the file"
                   onContextMenu={(e) =>
                     openMenu(e, {
-                      copyText: `${m.reason}  src${m.source_id}:${m.path}`,
-                      extra: [seeInMainItem(node, seeInMain)],
+                      copyName: m.name,
+                      copyPath: m.path,
+                      extra: [downloadItem(node, onDownload), seeInMainItem(node, seeInMain)],
                     })
                   }
                 >
@@ -1234,16 +1428,19 @@ export function TriageView({
             {encrypted.length === 0 && <div className="muted small pad">(no encrypted files detected)</div>}
             {encrypted.map((e, i) => {
               const node = findingNode(e.source_id, e.volume_id, e.path, e.node_id, e.deleted, e.size);
+              const navIdx = encNav[i];
               return (
                 <div
                   key={`${e.node_id}-${i}`}
-                  className="triage-row clickable"
-                  {...rowProps(() => openEncrypted(e))}
+                  id={`triage-nav-${navIdx}`}
+                  className={"triage-row clickable" + (cursor === navIdx ? " kbd-sel" : "")}
+                  {...rowProps(() => clickNav(navIdx, () => openEncrypted(e)))}
                   title="Click to open the file"
                   onContextMenu={(ev) =>
                     openMenu(ev, {
-                      copyText: `${e.reason}  src${e.source_id}:${e.path}`,
-                      extra: [seeInMainItem(node, seeInMain)],
+                      copyName: e.name,
+                      copyPath: e.path,
+                      extra: [downloadItem(node, onDownload), seeInMainItem(node, seeInMain)],
                     })
                   }
                 >
@@ -1259,16 +1456,19 @@ export function TriageView({
             {interesting.length === 0 && <div className="muted small pad">(no interesting files)</div>}
             {interesting.map((n, i) => {
               const node = findingNode(n.source_id, n.volume_id, n.path, n.node_id, n.deleted, n.size);
+              const navIdx = intNav[i];
               return (
                 <div
                   key={`${n.node_id}-${i}`}
-                  className="triage-row clickable"
-                  {...rowProps(() => openName(n))}
+                  id={`triage-nav-${navIdx}`}
+                  className={"triage-row clickable" + (cursor === navIdx ? " kbd-sel" : "")}
+                  {...rowProps(() => clickNav(navIdx, () => openName(n)))}
                   title="Click to open the file"
                   onContextMenu={(e) =>
                     openMenu(e, {
-                      copyText: `${n.reason}  src${n.source_id}:${n.path}`,
-                      extra: [seeInMainItem(node, seeInMain)],
+                      copyName: n.name,
+                      copyPath: n.path,
+                      extra: [downloadItem(node, onDownload), seeInMainItem(node, seeInMain)],
                     })
                   }
                 >
@@ -1285,16 +1485,19 @@ export function TriageView({
             {res.deleted.length === 0 && <div className="muted small pad">(no deleted files)</div>}
             {res.deleted.map((d, i) => {
               const node = findingNode(d.source_id, d.volume_id, d.path, d.node_id, true, d.size);
+              const navIdx = delNav[i];
               return (
                 <div
                   key={`${d.node_id}-${i}`}
-                  className="triage-row clickable"
-                  {...rowProps(() => openDeleted(d))}
+                  id={`triage-nav-${navIdx}`}
+                  className={"triage-row clickable" + (cursor === navIdx ? " kbd-sel" : "")}
+                  {...rowProps(() => clickNav(navIdx, () => openDeleted(d)))}
                   title="Click to open the file"
                   onContextMenu={(e) =>
                     openMenu(e, {
-                      copyText: `src${d.source_id}:${d.path}`,
-                      extra: [seeInMainItem(node, seeInMain)],
+                      copyName: d.name,
+                      copyPath: d.path,
+                      extra: [downloadItem(node, onDownload), seeInMainItem(node, seeInMain)],
                     })
                   }
                 >
@@ -1313,7 +1516,7 @@ export function TriageView({
       {rulesOpen && <RulesModal onClose={() => setRulesOpen(false)} />}
     </div>
   );
-}
+});
 
 type InterestingRule = {
   id: string;
@@ -1815,7 +2018,7 @@ export function ReportView({
                     key={`${t.label}-${t.path}-${i}`}
                     className={"row" + (t.deleted ? " deleted" : "")}
                     {...rowProps(() => onOpen(tagNode(t)))}
-                    onContextMenu={(e) => openMenu(e, { copyText: t.path })}
+                    onContextMenu={(e) => openMenu(e, { copyPath: t.path })}
                   >
                     <td><span className="chip">{t.label}</span></td>
                     <td className="namecell"><span className="path-text">{t.path}</span></td>
@@ -1856,7 +2059,7 @@ export function ReportView({
               {...rowProps(() =>
                 onOpen(pathNode(n.source_id, n.volume_id, n.path, n.name, n.node_id, n.deleted, n.size))
               )}
-              onContextMenu={(e) => openMenu(e, { copyText: n.path })}
+              onContextMenu={(e) => openMenu(e, { copyPath: n.path })}
             >
               <span className="reason-chip">{n.reason}</span>
               <span className="mono small">src{n.source_id}:{n.path}</span>
@@ -1873,7 +2076,7 @@ export function ReportView({
               {...rowProps(() =>
                 onOpen(pathNode(m.source_id, m.volume_id, m.path, m.name, m.node_id, m.deleted, m.size))
               )}
-              onContextMenu={(e) => openMenu(e, { copyText: m.path })}
+              onContextMenu={(e) => openMenu(e, { copyPath: m.path })}
             >
               <span className="reason-chip warn">mismatch</span>
               <span className="mono small">src{m.source_id}:{m.path}</span>
@@ -1890,7 +2093,7 @@ export function ReportView({
               {...rowProps(() =>
                 onOpen(pathNode(e.source_id, e.volume_id, e.path, e.name, e.node_id, e.deleted, e.size))
               )}
-              onContextMenu={(ev) => openMenu(ev, { copyText: e.path })}
+              onContextMenu={(ev) => openMenu(ev, { copyPath: e.path })}
             >
               <span className="reason-chip warn">encrypted</span>
               <span className="mono small">src{e.source_id}:{e.path}</span>
@@ -1907,7 +2110,7 @@ export function ReportView({
               {...rowProps(() =>
                 onOpen(pathNode(n.source_id, n.volume_id, n.path, n.name, n.node_id, n.deleted, n.size))
               )}
-              onContextMenu={(e) => openMenu(e, { copyText: n.path })}
+              onContextMenu={(e) => openMenu(e, { copyPath: n.path })}
             >
               <span className="reason-chip">{n.reason.replace(/^interesting:/, "")}</span>
               <span className="mono small">src{n.source_id}:{n.path}</span>
@@ -1925,7 +2128,7 @@ export function ReportView({
                   {...rowProps(() =>
                     onOpen(pathNode(n.source_id, n.volume_id, n.path, n.name, n.node_id, n.deleted))
                   )}
-                  onContextMenu={(e) => openMenu(e, { copyText: `${n.path}: ${n.body}` })}
+                  onContextMenu={(e) => openMenu(e, { copyName: n.name, copyPath: n.path })}
                 >
                   <span className="reason-chip">note</span>
                   <span className="mono small">src{n.source_id}:{n.path}</span>
@@ -1944,7 +2147,7 @@ export function ReportView({
               {...rowProps(() =>
                 onOpen(pathNode(d.source_id, d.volume_id, d.path, d.name, d.node_id, true, d.size))
               )}
-              onContextMenu={(e) => openMenu(e, { copyText: d.path })}
+              onContextMenu={(e) => openMenu(e, { copyPath: d.path })}
             >
               <span className="mono small">src{d.source_id}:{d.path}</span>
               <span className="muted small">{fmtSize(d.size)} · {fmtTime(d.mtime)}</span>
@@ -1969,7 +2172,7 @@ export function ReportView({
 
 // ---------------- Raw scan (Grep) ----------------
 
-export function GrepView({
+export const GrepView = memo(function GrepView({
   res,
   busy,
   onHit,
@@ -1990,62 +2193,62 @@ export function GrepView({
   }
   if (rows.length === 0) return <div className="muted pad">No raw byte matches.</div>;
   return (
-    <div
-      className="tablewrap"
-      data-scope="rawscan"
-      onContextMenu={(e) => openMenu(e)}
-    >
-      <table className="tbl rawscan-tbl">
+    <VirtualTable
+      count={rows.length}
+      colSpan={4}
+      rowHeight={34}
+      className="rawscan-tbl"
+      wrapProps={{ "data-scope": "rawscan", onContextMenu: (e) => openMenu(e) }}
+      colgroup={
         <colgroup>
           <col className="col-srcfile" />
           <col className="col-offset" />
           <col className="col-pattern" />
           <col />
         </colgroup>
-        <thead>
-          <tr>
-            <th>Source</th>
-            <th>Offset</th>
-            <th>Pattern</th>
-            <th>Context</th>
+      }
+      head={
+        <tr>
+          <th>Source</th>
+          <th>Offset</th>
+          <th>Pattern</th>
+          <th>Context</th>
+        </tr>
+      }
+      renderRow={(i) => {
+        const { s, h, j } = rows[i];
+        const base = s.work_path.split("/").pop() || s.work_path;
+        return (
+          <tr
+            key={`${s.source_id}-${j}`}
+            className="row"
+            {...rowProps(() => onHit(s, h))}
+            onContextMenu={(e) =>
+              openMenu(e, {
+                copyText: `${base}  0x${h.offset.toString(16)}  ${h.pattern_text}  ${h.context}`,
+                extra: [
+                  {
+                    label: "See in Main",
+                    disabled: true,
+                    title: "Raw hits cannot be mapped to a file node yet",
+                  },
+                ],
+              })
+            }
+          >
+            <td className="mono" title={s.work_path}>
+              {base}
+              {s.source_id ? ` (#${s.source_id})` : ""}
+            </td>
+            <td className="mono">0x{h.offset.toString(16)}</td>
+            <td className="mono hit-pat">{h.pattern_text}</td>
+            <td className="mono hit-ctx" title={h.context}>{h.context}</td>
           </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ s, h, j }) => {
-            const base = s.work_path.split("/").pop() || s.work_path;
-            return (
-              <tr
-                key={`${s.source_id}-${j}`}
-                className="row"
-                {...rowProps(() => onHit(s, h))}
-                onContextMenu={(e) =>
-                  openMenu(e, {
-                    copyText: `${base}  0x${h.offset.toString(16)}  ${h.pattern_text}  ${h.context}`,
-                    extra: [
-                      {
-                        label: "See in Main",
-                        disabled: true,
-                        title: "Raw hits cannot be mapped to a file node yet",
-                      },
-                    ],
-                  })
-                }
-              >
-                <td className="mono" title={s.work_path}>
-                  {base}
-                  {s.source_id ? ` (#${s.source_id})` : ""}
-                </td>
-                <td className="mono">0x{h.offset.toString(16)}</td>
-                <td className="mono hit-pat">{h.pattern_text}</td>
-                <td className="mono hit-ctx" title={h.context}>{h.context}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+        );
+      }}
+    />
   );
-}
+});
 
 export function GrepSummary({ res }: { res: GrepResult | null }) {
   if (!res) return null;
@@ -2904,7 +3107,7 @@ export function OverviewView({
 
 // ---------------- Artifacts (M9 + M10 Deleted + M11 Carved) ----------------
 
-export function ArtifactsView({
+export const ArtifactsView = memo(function ArtifactsView({
   initialKind = "email",
   kind: kindProp,
   onKindChange,
@@ -2913,10 +3116,13 @@ export function ArtifactsView({
   onOpen,
   seeInMain,
   openMenu,
+  onDownload,
   onError,
   onCarvedOpen,
   onExportCarved,
+  selected,
   kbdActive,
+  autoOpen,
 }: {
   initialKind?: "email" | "web" | "deleted";
   kind?: "email" | "web" | "deleted";
@@ -2926,19 +3132,20 @@ export function ArtifactsView({
   onOpen: (n: Node) => void;
   seeInMain: (n: Node) => void;
   openMenu: OpenMenu;
+  onDownload: (n: Node) => void;
   onError: (msg: string) => void;
   onCarvedOpen: (f: CarvedFile) => void;
   onExportCarved: (f: CarvedFile) => void;
+  selected: { node: Node; volumeId: number } | null;
   kbdActive: boolean;
+  autoOpen: boolean;
 }) {
   const [innerKind, setInnerKind] = useState<"email" | "web" | "deleted">(initialKind);
   const kind = kindProp ?? innerKind;
-  useDomListNav(
-    kbdActive,
-    kind === "email" || kind === "web"
-      ? '[data-scope="artifacts"] .tablewrap .row'
-      : '[data-scope="deleted"] .row, [data-scope="carved-list"] .carved-row'
-  );
+  const artScrollRef = useRef<((i: number) => void) | null>(null);
+  const delTableScrollRef = useRef<((i: number) => void) | null>(null);
+  const carvedScrollRef = useRef<((i: number) => void) | null>(null);
+  const delScrollerRef = useRef<HTMLDivElement>(null);
   const setKind = (k: "email" | "web" | "deleted") => {
     setInnerKind(k);
     onKindChange?.(k);
@@ -3090,6 +3297,77 @@ export function ArtifactsView({
     search: web?.search.length ?? 0,
   };
 
+  // M15.2: flat keyboard-navigation list for the active artifact table.
+  const navActions: (() => void)[] = [];
+  const navTargets: (Node | null)[] = [];
+  const pushNav = (target: Node | null, fn: () => void) => {
+    navTargets.push(target);
+    navActions.push(fn);
+  };
+  let deletedNavCount = 0;
+  if (kind === "email" && email) {
+    for (const m of email.messages) {
+      const n = mkNode(m.source_id, m.volume_id, m.path, m.node_id, m.size);
+      pushNav(n, () => onOpen(n));
+    }
+  } else if (kind === "web" && web) {
+    if (seg === "history") {
+      for (const h of web.history) {
+        const n = mkNode(h.source_id, h.volume_id, h.path, h.node_id);
+        pushNav(n, () => onOpen(n));
+      }
+    } else if (seg === "downloads") {
+      for (const d of web.downloads) {
+        const n = mkNode(d.source_id, d.volume_id, d.path, d.node_id);
+        pushNav(n, () => onOpen(n));
+      }
+    } else if (seg === "bookmarks") {
+      for (const b of web.bookmarks) {
+        const n = mkNode(b.source_id, b.volume_id, b.path, b.node_id);
+        pushNav(n, () => onOpen(n));
+      }
+    } else if (seg === "search") {
+      for (const s of web.search) {
+        const n = mkNode(s.source_id, s.volume_id, s.path, s.node_id);
+        pushNav(n, () => onOpen(n));
+      }
+    }
+  } else if (kind === "deleted") {
+    if (deleted) {
+      for (const d of deleted.files) {
+        const n = deletedNode(d);
+        pushNav(n, () => onOpen(n));
+      }
+    }
+    deletedNavCount = navActions.length;
+    if (carved) {
+      for (const f of carved.files) pushNav(null, () => onCarvedOpen(f));
+    }
+  }
+  const selectedIndex = selected
+    ? navTargets.findIndex(
+        (t) => !!t && matchesSelected(selected, t.volume_id, t.id, t.path)
+      )
+    : -1;
+  const { cursor, setCursor } = useListNav(kbdActive, navActions.length, {
+    onActivate: (i) => navActions[i]?.(),
+    scrollTo: (i) => {
+      if (kind === "deleted") {
+        if (i < deletedNavCount) delTableScrollRef.current?.(i);
+        else carvedScrollRef.current?.(i - deletedNavCount);
+      } else {
+        artScrollRef.current?.(i);
+      }
+    },
+    selectedIndex,
+    selectedItemMatches: (i) => {
+      const t = navTargets[i];
+      return !!t && matchesSelected(selected, t.volume_id, t.id, t.path);
+    },
+    resetKey: kind === "web" ? `web:${seg}` : kind,
+    autoOpen,
+  });
+
   return (
     <div className="artifacts-wrap" data-scope="artifacts" onContextMenu={(e) => openMenu(e)}>
       <div className="triage-toolbar">
@@ -3135,8 +3413,14 @@ export function ArtifactsView({
             <div className="muted pad">No EML/MBOX messages were found in this case. PST/OST is not supported.</div>
           )}
           {email && email.messages.length > 0 && (
-            <div className="tablewrap">
-              <table className="tbl artifacts-tbl">
+            <VirtualTable
+              count={email.messages.length}
+              colSpan={6}
+              rowHeight={34}
+              className="artifacts-tbl"
+              registerScrollRef={artScrollRef}
+              cursor={cursor}
+              colgroup={
                 <colgroup>
                   <col className="col-time" />
                   <col className="col-from" />
@@ -3145,43 +3429,46 @@ export function ArtifactsView({
                   <col className="col-att" />
                   <col className="col-srcfile" />
                 </colgroup>
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>From</th>
-                    <th>To</th>
-                    <th>Subject</th>
-                    <th>Attachments</th>
-                    <th>Source / Path</th>
+              }
+              head={
+                <tr>
+                  <th>Date</th>
+                  <th>From</th>
+                  <th>To</th>
+                  <th>Subject</th>
+                  <th>Attachments</th>
+                  <th>Source / Path</th>
+                </tr>
+              }
+              renderRow={(i, kbd) => {
+                const m = email.messages[i];
+                const n = mkNode(m.source_id, m.volume_id, m.path, m.node_id, m.size);
+                return (
+                  <tr
+                    key={`${m.node_id}-${i}-${m.index}`}
+                    className={"row" + (kbd ? " kbd-sel" : "")}
+                    {...rowProps(() => {
+                      setCursor(i);
+                      onOpen(n);
+                    })}
+                    onContextMenu={(e) =>
+                      openMenu(e, {
+                        copyName: m.path.split("/").pop() || m.path,
+                        copyPath: m.path,
+                        extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                      })
+                    }
+                  >
+                    <td className="mono nowrap">{m.date || "—"}</td>
+                    <td className="mono ellip" title={m.from}>{m.from || "—"}</td>
+                    <td className="mono ellip" title={m.to}>{m.to || "—"}</td>
+                    <td className="ellip" title={m.subject}>{m.subject || "(no subject)"}</td>
+                    <td className="ellip" title={m.attachments.join(", ")}>{m.attachments.length ? m.attachments.join(", ") : "—"}</td>
+                    <td className="mono ellip" title={m.path}>src{m.source_id}:{m.path}{m.index ? ` #${m.index + 1}` : ""}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {email.messages.map((m) => {
-                    const n = mkNode(m.source_id, m.volume_id, m.path, m.node_id, m.size);
-                    return (
-                      <tr
-                        key={`${m.node_id}-${m.index}`}
-                        className="row"
-                        {...rowProps(() => onOpen(n))}
-                        onContextMenu={(e) =>
-                          openMenu(e, {
-                            copyText: `${m.date}  ${m.from}  ${m.to}  ${m.subject}`,
-                            extra: [seeInMainItem(n, seeInMain)],
-                          })
-                        }
-                      >
-                        <td className="mono nowrap">{m.date || "—"}</td>
-                        <td className="mono ellip" title={m.from}>{m.from || "—"}</td>
-                        <td className="mono ellip" title={m.to}>{m.to || "—"}</td>
-                        <td className="ellip" title={m.subject}>{m.subject || "(no subject)"}</td>
-                        <td className="ellip" title={m.attachments.join(", ")}>{m.attachments.length ? m.attachments.join(", ") : "—"}</td>
-                        <td className="mono ellip" title={m.path}>src{m.source_id}:{m.path}{m.index ? ` #${m.index + 1}` : ""}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                );
+              }}
+            />
           )}
         </>
       )}
@@ -3209,99 +3496,167 @@ export function ArtifactsView({
           </div>
           {web && seg === "history" && (
             web.history.length === 0 ? <div className="muted pad">No browser history found.</div> : (
-              <div className="tablewrap">
-                <table className="tbl artifacts-tbl">
-                  <thead><tr><th>Time</th><th>URL</th><th>Title</th><th>Host</th><th className="num">Visits</th></tr></thead>
-                  <tbody>
-                    {web.history.map((h, i) => {
-                      const n = mkNode(h.source_id, h.volume_id, h.path, h.node_id);
-                      return (
-                        <tr key={`${h.node_id}-${i}`} className="row" {...rowProps(() => onOpen(n))}>
-                          <td className="mono nowrap">{fmtTime(h.time)}</td>
-                          <td className="mono ellip" title={h.url}>{h.url}</td>
-                          <td className="ellip" title={h.title}>{h.title || "—"}</td>
-                          <td className="mono">{h.host}{h.ip_literal && <span className="reason-chip warn">IP</span>}</td>
-                          <td className="num mono">{h.visit_count}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <VirtualTable
+                count={web.history.length}
+                colSpan={5}
+                rowHeight={34}
+                className="artifacts-tbl"
+                registerScrollRef={artScrollRef}
+                cursor={cursor}
+                head={<tr><th>Time</th><th>URL</th><th>Title</th><th>Host</th><th className="num">Visits</th></tr>}
+                renderRow={(i, kbd) => {
+                  const h = web.history[i];
+                  const n = mkNode(h.source_id, h.volume_id, h.path, h.node_id);
+                  return (
+                    <tr
+                      key={`${h.node_id}-${i}`}
+                      className={"row" + (kbd ? " kbd-sel" : "")}
+                      {...rowProps(() => {
+                        setCursor(i);
+                        onOpen(n);
+                      })}
+                      onContextMenu={(e) =>
+                        openMenu(e, {
+                          copyName: n.name,
+                          copyPath: n.path,
+                          extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                        })
+                      }
+                    >
+                      <td className="mono nowrap">{fmtTime(h.time)}</td>
+                      <td className="mono ellip" title={h.url}>{h.url}</td>
+                      <td className="ellip" title={h.title}>{h.title || "—"}</td>
+                      <td className="mono">{h.host}{h.ip_literal && <span className="reason-chip warn">IP</span>}</td>
+                      <td className="num mono">{h.visit_count}</td>
+                    </tr>
+                  );
+                }}
+              />
             )
           )}
           {web && seg === "downloads" && (
             web.downloads.length === 0 ? <div className="muted pad">No downloads found.</div> : (
-              <div className="tablewrap">
-                <table className="tbl artifacts-tbl">
-                  <thead><tr><th>Time</th><th>URL</th><th>Target path</th><th className="num">Size</th><th>State</th></tr></thead>
-                  <tbody>
-                    {web.downloads.map((d, i) => {
-                      const n = mkNode(d.source_id, d.volume_id, d.path, d.node_id);
-                      return (
-                        <tr key={`${d.node_id}-${i}`} className="row" {...rowProps(() => onOpen(n))}>
-                          <td className="mono nowrap">{fmtTime(d.time)}</td>
-                          <td className="mono ellip" title={d.url}>{d.url}</td>
-                          <td className="mono ellip" title={d.target_path}>{d.target_path || "—"}</td>
-                          <td className="num mono">{d.total_bytes ? fmtSize(d.total_bytes) : "—"}</td>
-                          <td>{d.state}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <VirtualTable
+                count={web.downloads.length}
+                colSpan={5}
+                rowHeight={34}
+                className="artifacts-tbl"
+                registerScrollRef={artScrollRef}
+                cursor={cursor}
+                head={<tr><th>Time</th><th>URL</th><th>Target path</th><th className="num">Size</th><th>State</th></tr>}
+                renderRow={(i, kbd) => {
+                  const d = web.downloads[i];
+                  const n = mkNode(d.source_id, d.volume_id, d.path, d.node_id);
+                  return (
+                    <tr
+                      key={`${d.node_id}-${i}`}
+                      className={"row" + (kbd ? " kbd-sel" : "")}
+                      {...rowProps(() => {
+                        setCursor(i);
+                        onOpen(n);
+                      })}
+                      onContextMenu={(e) =>
+                        openMenu(e, {
+                          copyName: n.name,
+                          copyPath: n.path,
+                          extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                        })
+                      }
+                    >
+                      <td className="mono nowrap">{fmtTime(d.time)}</td>
+                      <td className="mono ellip" title={d.url}>{d.url}</td>
+                      <td className="mono ellip" title={d.target_path}>{d.target_path || "—"}</td>
+                      <td className="num mono">{d.total_bytes ? fmtSize(d.total_bytes) : "—"}</td>
+                      <td>{d.state}</td>
+                    </tr>
+                  );
+                }}
+              />
             )
           )}
           {web && seg === "bookmarks" && (
             web.bookmarks.length === 0 ? <div className="muted pad">No bookmarks found.</div> : (
-              <div className="tablewrap">
-                <table className="tbl artifacts-tbl">
-                  <thead><tr><th>Title</th><th>URL</th><th>Host</th><th>Folder</th></tr></thead>
-                  <tbody>
-                    {web.bookmarks.map((b, i) => {
-                      const n = mkNode(b.source_id, b.volume_id, b.path, b.node_id);
-                      return (
-                        <tr key={`${b.node_id}-${i}`} className="row" {...rowProps(() => onOpen(n))}>
-                          <td className="ellip" title={b.title}>{b.title || "—"}</td>
-                          <td className="mono ellip" title={b.url}>{b.url}</td>
-                          <td className="mono">{b.host}{b.ip_literal && <span className="reason-chip warn">IP</span>}</td>
-                          <td>{b.folder || "—"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <VirtualTable
+                count={web.bookmarks.length}
+                colSpan={4}
+                rowHeight={34}
+                className="artifacts-tbl"
+                registerScrollRef={artScrollRef}
+                cursor={cursor}
+                head={<tr><th>Title</th><th>URL</th><th>Host</th><th>Folder</th></tr>}
+                renderRow={(i, kbd) => {
+                  const b = web.bookmarks[i];
+                  const n = mkNode(b.source_id, b.volume_id, b.path, b.node_id);
+                  return (
+                    <tr
+                      key={`${b.node_id}-${i}`}
+                      className={"row" + (kbd ? " kbd-sel" : "")}
+                      {...rowProps(() => {
+                        setCursor(i);
+                        onOpen(n);
+                      })}
+                      onContextMenu={(e) =>
+                        openMenu(e, {
+                          copyName: n.name,
+                          copyPath: n.path,
+                          extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                        })
+                      }
+                    >
+                      <td className="ellip" title={b.title}>{b.title || "—"}</td>
+                      <td className="mono ellip" title={b.url}>{b.url}</td>
+                      <td className="mono">{b.host}{b.ip_literal && <span className="reason-chip warn">IP</span>}</td>
+                      <td>{b.folder || "—"}</td>
+                    </tr>
+                  );
+                }}
+              />
             )
           )}
           {web && seg === "search" && (
             web.search.length === 0 ? <div className="muted pad">No search queries found.</div> : (
-              <div className="tablewrap">
-                <table className="tbl artifacts-tbl">
-                  <thead><tr><th>Time</th><th>Engine</th><th>Query</th><th>URL</th></tr></thead>
-                  <tbody>
-                    {web.search.map((s, i) => {
-                      const n = mkNode(s.source_id, s.volume_id, s.path, s.node_id);
-                      return (
-                        <tr key={`${s.node_id}-${i}`} className="row" {...rowProps(() => onOpen(n))}>
-                          <td className="mono nowrap">{fmtTime(s.time)}</td>
-                          <td>{s.engine || "—"}</td>
-                          <td className="ellip" title={s.query}>{s.query}</td>
-                          <td className="mono ellip" title={s.url}>{s.url}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <VirtualTable
+                count={web.search.length}
+                colSpan={4}
+                rowHeight={34}
+                className="artifacts-tbl"
+                registerScrollRef={artScrollRef}
+                cursor={cursor}
+                head={<tr><th>Time</th><th>Engine</th><th>Query</th><th>URL</th></tr>}
+                renderRow={(i, kbd) => {
+                  const s = web.search[i];
+                  const n = mkNode(s.source_id, s.volume_id, s.path, s.node_id);
+                  return (
+                    <tr
+                      key={`${s.node_id}-${i}`}
+                      className={"row" + (kbd ? " kbd-sel" : "")}
+                      {...rowProps(() => {
+                        setCursor(i);
+                        onOpen(n);
+                      })}
+                      onContextMenu={(e) =>
+                        openMenu(e, {
+                          copyName: n.name,
+                          copyPath: n.path,
+                          extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                        })
+                      }
+                    >
+                      <td className="mono nowrap">{fmtTime(s.time)}</td>
+                      <td>{s.engine || "—"}</td>
+                      <td className="ellip" title={s.query}>{s.query}</td>
+                      <td className="mono ellip" title={s.url}>{s.url}</td>
+                    </tr>
+                  );
+                }}
+              />
             )
           )}
         </>
       )}
 
       {kind === "deleted" && (
-        <div className="deleted-wrap">
+        <div className="deleted-wrap" ref={delScrollerRef}>
           <div className="deleted-toolbar">
             <input
               className="input ann-search"
@@ -3344,8 +3699,17 @@ export function ArtifactsView({
             </div>
           )}
           {deleted && deleted.files.length > 0 && (
-            <div className="tablewrap" data-scope="deleted" onContextMenu={(e) => openMenu(e)}>
-              <table className="tbl artifacts-tbl deleted-tbl">
+            <VirtualTable
+              count={deleted.files.length}
+              colSpan={5}
+              rowHeight={34}
+              className="artifacts-tbl deleted-tbl"
+              scrollerRef={delScrollerRef}
+              registerScrollRef={delTableScrollRef}
+              cursor={cursor}
+              navBase={0}
+              wrapProps={{ "data-scope": "deleted", onContextMenu: (e) => openMenu(e) }}
+              colgroup={
                 <colgroup>
                   <col className="col-time" />
                   <col />
@@ -3353,50 +3717,52 @@ export function ArtifactsView({
                   <col className="col-srcfile" />
                   <col className="col-src" />
                 </colgroup>
-                <thead>
-                  <tr>
-                    <th>Modified</th>
-                    <th>Path</th>
-                    <th className="num">Size</th>
-                    <th>Volume</th>
-                    <th>Source</th>
+              }
+              head={
+                <tr>
+                  <th>Modified</th>
+                  <th>Path</th>
+                  <th className="num">Size</th>
+                  <th>Volume</th>
+                  <th>Source</th>
+                </tr>
+              }
+              renderRow={(i, kbd) => {
+                const d = deleted.files[i];
+                const n = deletedNode(d);
+                return (
+                  <tr
+                    key={`${d.volume_id}-${d.node_id}-${i}`}
+                    className={"row deleted" + (kbd ? " kbd-sel" : "")}
+                    {...rowProps(() => {
+                      setCursor(i);
+                      onOpen(n);
+                    })}
+                    onContextMenu={(e) =>
+                      openMenu(e, {
+                        copyPath: d.path,
+                        extra: [downloadItem(n, onDownload), seeInMainItem(n, seeInMain)],
+                      })
+                    }
+                  >
+                    <td className="mono nowrap" title={fmtTimeFull(d.mtime)}>{fmtTime(d.mtime)}</td>
+                    <td className="namecell">
+                      <div className="name-line">
+                        <FileIcon />
+                        <span className="path-text" title={d.path}>{d.path}</span>
+                        <span className="tag-del">deleted</span>
+                      </div>
+                    </td>
+                    <td className="num">{fmtSize(d.size)}</td>
+                    <td className="mono ellip">
+                      #{d.volume_id} {d.fs_type ?? ""}
+                      {d.volume_label ? ` · ${d.volume_label}` : ""}
+                    </td>
+                    <td className="mono">#{d.source_id}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {deleted.files.map((d) => {
-                    const n = deletedNode(d);
-                    return (
-                      <tr
-                        key={`${d.volume_id}-${d.node_id}`}
-                        className="row deleted"
-                        {...rowProps(() => onOpen(n))}
-                        onContextMenu={(e) =>
-                          openMenu(e, {
-                            copyText: d.path,
-                            extra: [seeInMainItem(n, seeInMain)],
-                          })
-                        }
-                      >
-                        <td className="mono nowrap" title={fmtTimeFull(d.mtime)}>{fmtTime(d.mtime)}</td>
-                        <td className="namecell">
-                          <div className="name-line">
-                            <FileIcon />
-                            <span className="path-text" title={d.path}>{d.path}</span>
-                            <span className="tag-del">deleted</span>
-                          </div>
-                        </td>
-                        <td className="num">{fmtSize(d.size)}</td>
-                        <td className="mono ellip">
-                          #{d.volume_id} {d.fs_type ?? ""}
-                          {d.volume_label ? ` · ${d.volume_label}` : ""}
-                        </td>
-                        <td className="mono">#{d.source_id}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                );
+              }}
+            />
           )}
 
           <section className="carved-sec" data-scope="carved-list" onContextMenu={(e) => openMenu(e)}>
@@ -3434,56 +3800,68 @@ export function ArtifactsView({
             )}
             {carved && carved.files.length === 0 && <div className="muted pad">No carved files found.</div>}
             {carved && carved.files.length > 0 && (
-              <div className="tablewrap">
-                <table className="tbl artifacts-tbl carved-tbl">
+              <VirtualTable
+                count={carved.files.length}
+                colSpan={4}
+                rowHeight={34}
+                className="artifacts-tbl carved-tbl"
+                scrollerRef={delScrollerRef}
+                registerScrollRef={carvedScrollRef}
+                cursor={cursor}
+                navBase={deletedNavCount}
+                colgroup={
                   <colgroup>
                     <col className="col-kind" />
                     <col className="col-off" />
                     <col className="col-size" />
                     <col className="col-srcfile" />
                   </colgroup>
-                  <thead>
-                    <tr>
-                      <th>Type</th>
-                      <th className="num">Offset</th>
-                      <th className="num">Size</th>
-                      <th>Volume / Source</th>
+                }
+                head={
+                  <tr>
+                    <th>Type</th>
+                    <th className="num">Offset</th>
+                    <th className="num">Size</th>
+                    <th>Volume / Source</th>
+                  </tr>
+                }
+                renderRow={(i, kbd) => {
+                  const f = carved.files[i];
+                  return (
+                    <tr
+                      key={`${f.volume_id}-${f.offset}-${f.kind}-${i}`}
+                      className={"row carved-row" + (kbd ? " kbd-sel" : "")}
+                      {...rowProps(() => {
+                        setCursor(deletedNavCount + i);
+                        onCarvedOpen(f);
+                      })}
+                      onContextMenu={(e) =>
+                        openMenu(e, {
+                          copyText: `carved ${f.kind} offset=0x${f.offset.toString(16)} size=${f.size} volume=#${f.volume_id}`,
+                          extra: [
+                            { label: "Export…", onClick: () => onExportCarved(f) },
+                          ],
+                        })
+                      }
+                    >
+                      <td>
+                        <span className="reason-chip carved-chip">carved</span>{" "}
+                        <span className="mono small">{f.kind}</span>
+                      </td>
+                      <td className="num mono">0x{f.offset.toString(16)}</td>
+                      <td className="num mono">{fmtSize(f.size)}</td>
+                      <td className="mono ellip">vol #{f.volume_id} · src #{f.source_id}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {carved.files.map((f) => (
-                      <tr
-                        key={`${f.volume_id}-${f.offset}-${f.kind}`}
-                        className="row carved-row"
-                        {...rowProps(() => onCarvedOpen(f))}
-                        onContextMenu={(e) =>
-                          openMenu(e, {
-                            copyText: `carved ${f.kind} offset=0x${f.offset.toString(16)} size=${f.size} volume=#${f.volume_id}`,
-                            extra: [
-                              { label: "Export…", onClick: () => onExportCarved(f) },
-                            ],
-                          })
-                        }
-                      >
-                        <td>
-                          <span className="reason-chip carved-chip">carved</span>{" "}
-                          <span className="mono small">{f.kind}</span>
-                        </td>
-                        <td className="num mono">0x{f.offset.toString(16)}</td>
-                        <td className="num mono">{fmtSize(f.size)}</td>
-                        <td className="mono ellip">vol #{f.volume_id} · src #{f.source_id}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                  );
+                }}
+              />
             )}
           </section>
         </div>
       )}
     </div>
   );
-}
+});
 
 // ---------------- M11 Carved preview (right panel) ----------------
 

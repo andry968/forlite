@@ -173,20 +173,22 @@ export function McpView({ openMenu }: { openMenu?: OpenMenu }) {
                   Copy a snippet if your client is not listed or you prefer to edit its config yourself.
                   Equivalent CLI: <code>{status.print_config_command}</code>
                 </p>
-                {status.snippets.map((s, i) => {
-                  const key = `snippet-${i}`;
-                  return (
-                    <div key={key} className="mcp-snippet">
-                      <div className="mcp-snippet-head">
-                        <span>{s.label}</span>
-                        <button className="btn small" onClick={() => void copy(key, s.content)}>
-                          {copied === key ? "Copied" : "Copy"}
-                        </button>
+                <div className="mcp-snippets-grid">
+                  {status.snippets.map((s, i) => {
+                    const key = `snippet-${i}`;
+                    return (
+                      <div key={key} className="mcp-snippet">
+                        <div className="mcp-snippet-head">
+                          <span>{s.label}</span>
+                          <button className="btn small" onClick={() => void copy(key, s.content)}>
+                            {copied === key ? "Copied" : "Copy"}
+                          </button>
+                        </div>
+                        <pre>{s.content}</pre>
                       </div>
-                      <pre>{s.content}</pre>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </section>
             </>
           )}

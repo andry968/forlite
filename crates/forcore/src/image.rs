@@ -9,7 +9,6 @@
 
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -52,7 +51,7 @@ impl Format {
 pub fn detect_format(path: &Path) -> Result<Format> {
     let f = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut head = [0u8; 1024];
-    let n = f.read_at(&mut head, 0)?;
+    let n = crate::io::read_at(&f, &mut head, 0)?;
     if n < 8 {
         bail!("file is too small or empty: {}", path.display());
     }
@@ -190,7 +189,7 @@ impl Image {
 
     pub fn read_at(&self, off: u64, buf: &mut [u8]) -> io::Result<usize> {
         match &self.backend {
-            Backend::Raw(f) => f.read_at(buf, off),
+            Backend::Raw(f) => crate::io::read_at(f, buf, off),
             Backend::Vdi(v) => v.read_at(off, buf),
             Backend::Vmdk(v) => v.read_at(off, buf),
             Backend::Qcow2(v) => v.read_at(off, buf),

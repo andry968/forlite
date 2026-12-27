@@ -159,7 +159,7 @@ pub(crate) fn write_active_state(
     std::fs::create_dir_all(dir)?;
     let _ = set_mode(dir, 0o700);
 
-    let abs = std::fs::canonicalize(case_path).unwrap_or_else(|_| {
+    let abs = forcore::paths::clean_canonical(std::fs::canonicalize(case_path).unwrap_or_else(|_| {
         if case_path.is_absolute() {
             case_path.to_path_buf()
         } else {
@@ -167,7 +167,7 @@ pub(crate) fn write_active_state(
                 .map(|c| c.join(case_path))
                 .unwrap_or_else(|_| case_path.to_path_buf())
         }
-    });
+    }));
     let abs_str = abs.to_string_lossy().to_string();
     let opened_at = std::fs::read_to_string(state_file)
         .ok()
@@ -2024,11 +2024,13 @@ mod tests {
             write_active_state(&state_file, port, &token, "case-one", &case_path).unwrap();
         }
         let (events, _) = tokio::sync::broadcast::channel::<String>(8);
+        let (shutdown, _) = tokio::sync::watch::channel(false);
         let app_state = App {
             cases_dir,
             active: Arc::new(Mutex::new(active)),
             token: Arc::new(token.clone()),
             events,
+            shutdown,
             port,
             state_file: state_file.clone(),
         };

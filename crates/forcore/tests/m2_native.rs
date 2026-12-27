@@ -168,8 +168,11 @@ fn squashfs_compressions_and_multiblock() {
     for i in 0..280 {
         fs::write(src.join("many").join(format!("f{i:04}.txt")), format!("file {i}\n")).unwrap();
     }
-    let link = src.join("link");
-    let _ = std::os::unix::fs::symlink("hello.txt", &link);
+    #[cfg(unix)]
+    {
+        let link = src.join("link");
+        let _ = std::os::unix::fs::symlink("hello.txt", &link);
+    }
 
     let case = dir.join("case.db");
     let mut db = Db::open(&case).unwrap();

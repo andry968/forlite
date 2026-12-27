@@ -36,7 +36,7 @@ Forlite brings disk image examination, filesystem analysis, artifact review, and
 | Annotations | Evidence tags and analyst notes |
 | Reports | Markdown, HTML, and JSON |
 | MCP bridge | Case inspection and annotation tools for compatible AI agents |
-| Desktop app | Linux x86_64 Tauri v2 bundle (.deb, AppImage) with bundled server/MCP and signed AppImage updates |
+| Desktop app | Linux x86_64 Tauri v2 bundle (.deb, AppImage) and Windows 11 x64 (NSIS installer, portable zip) with bundled server/MCP and signed updates |
 
 ## Performance
 
@@ -54,6 +54,8 @@ Selected measurements from local benchmarks. Results depend on hardware, build c
 | Raw scan | 2 GB, 4 patterns, 12 threads | **373 ms** |
 
 The raw scan benchmark used memory-backed `/tmp` (tmpfs), so it should not be treated as representative of ordinary disk I/O.
+
+Large lists (Timeline List, Artifacts, Search, Grep) are virtualized: only the visible rows plus overscan are rendered. The Main tree also coalesces scroll updates with `requestAnimationFrame`. Arrow-key navigation in lists moves a cursor only; the preview opens on Enter or click, so holding a key does not fetch preview data until you open an item. In a 30,518-entry case, Timeline (500 events) renders 48 rows and Deleted (503 files) renders 48 rows; Search (209 results) renders 31 rows.
 
 ## Supported Formats
 
@@ -117,20 +119,54 @@ Install dependencies and the `.deb` package:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 librsvg2-2
-sudo apt install ./Forlite_0.1.2_amd64.deb
+sudo apt install ./Forlite_0.1.3_amd64.deb
 ```
 
 Or run the AppImage directly:
 
 ```bash
-chmod +x Forlite_0.1.2_amd64.AppImage
-./Forlite_0.1.2_amd64.AppImage
+chmod +x Forlite_0.1.3_amd64.AppImage
+./Forlite_0.1.3_amd64.AppImage
 ```
 
 The AppImage does **not** bundle WebKitGTK/GTK; those system libraries must already be installed
 (the same packages listed above, without the `-dev` headers). The `.deb` package declares its
 runtime dependencies automatically. Web mode with `./run.sh` remains supported alongside the
 desktop app.
+
+## Desktop App (Windows 11 x86_64)
+
+Forlite is also available for **Windows 11 x64**. The app uses the WebView2 runtime that is
+built into Windows 11 (WebView2 is not bundled), is offline-first, and bundles
+`forlite-server.exe` and `forlite-mcp.exe`.
+
+Download from GitHub Releases: <https://github.com/andry968/forlite/releases/latest>.
+
+- **NSIS installer** (`Forlite_0.1.3_x64-setup.exe`): per-user install, no administrator
+  rights required. It creates Start menu and desktop shortcuts and supports signed self-update.
+- **Portable zip** (`Forlite_0.1.3_windows-x64-portable.zip`): extract the folder containing
+  `forlite-desktop.exe`, `forlite-server.exe`, `forlite-mcp.exe`, and the `portable` marker.
+  Cases and MCP state are stored under `data\` next to the app (`data\cases` and
+  `data\forlite\active.json`). Move the whole folder to keep the data. You can also force
+  portable mode with the environment variable `FORLITE_PORTABLE=1`; the server accepts
+  `--data-dir <dir>`, `--cases-dir <dir>`, and `--state-file <file>`.
+
+Windows notes:
+
+- Default data locations when not in portable mode: cases in
+  `%LOCALAPPDATA%\forlite\cases` and MCP state in `%LOCALAPPDATA%\forlite\active.json`.
+  `FORLITE_STATE_FILE` and the server `--state-file` flag keep priority.
+- MCP harness detection checks `%USERPROFILE%` (`\.claude.json`, `\.cursor\mcp.json`,
+  `\.codex\config.toml`, `\.config\opencode\opencode.json`, `\.hermes\config.yaml`,
+  `\.pi\agent\mcp.json`) and `%APPDATA%\Claude\claude_desktop_config.json`. The generated
+  config runs the bundled `forlite-mcp.exe` and points `FORLITE_STATE_FILE` at the active state
+  file (including the portable path).
+- External tools (`fls`/`icat`, `exiftool`) remain optional and are loaded from `PATH`; native
+  readers do not need them.
+- Portable builds do not self-update. **Help › Version** opens the release page and shows the
+  manual replace-folder instruction; the NSIS installer uses the signed Tauri updater.
+- Code signing with Authenticode is optional and separate from the updater signing key.
+  Unsigned builds may show a Windows SmartScreen warning.
 
 ### Updates
 
@@ -144,6 +180,10 @@ startup, and a new version shows a warning in the sidebar footer.
 - **`.deb`**: self-updates. Forlite downloads the new `.deb`, verifies its minisign signature,
   asks for administrator permission (`pkexec`), installs it with `apt-get`, and restarts the app.
   Builds that are not an installed `.deb` open the release page instead.
+- **Windows NSIS**: self-updates through the Tauri updater with the same signing key. The
+  per-user installer replaces the installed files and relaunches Forlite.
+- **Windows portable**: shows the release link and instructions to download the new portable zip
+  and replace the folder manually.
 - **Web mode**: checks through the local server (`/api/update-check`, avoiding browser CORS) and
   links to the release page for a manual download.
 

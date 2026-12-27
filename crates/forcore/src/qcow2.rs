@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -31,7 +30,7 @@ impl Qcow2 {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let mut hdr = [0u8; 104];
-        file.read_exact_at(&mut hdr, 0)?;
+        crate::io::read_exact_at(&file, &mut hdr, 0)?;
         if &hdr[..4] != b"QFI\xfb" {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "not a qcow2 image"));
         }
@@ -86,7 +85,7 @@ impl Qcow2 {
         }
         // L1 table must fit a sane allocation.
         let mut l1_raw = vec![0u8; l1_size as usize * 8];
-        file.read_exact_at(&mut l1_raw, l1_off)?;
+        crate::io::read_exact_at(&file, &mut l1_raw, l1_off)?;
         let mut l1_table = Vec::with_capacity(l1_size as usize);
         for c in l1_raw.chunks_exact(8) {
             l1_table.push(u64::from_be_bytes(c.try_into().unwrap()));
@@ -116,7 +115,7 @@ impl Qcow2 {
             return Ok(t.clone());
         }
         let mut raw = vec![0u8; self.cluster_size as usize];
-        self.file.read_exact_at(&mut raw, l2_off)?;
+        crate::io::read_exact_at(&self.file, &mut raw, l2_off)?;
         let mut table = Vec::with_capacity(self.l2_entries as usize);
         for c in raw.chunks_exact(8) {
             table.push(u64::from_be_bytes(c.try_into().unwrap()));
@@ -186,7 +185,7 @@ impl Qcow2 {
             if zero {
                 buf[done..done + n].fill(0);
             } else {
-                self.file.read_exact_at(&mut buf[done..done + n], host + within as u64)?;
+                crate::io::read_exact_at(&self.file, &mut buf[done..done + n], host + within as u64)?;
             }
             done += n;
         }

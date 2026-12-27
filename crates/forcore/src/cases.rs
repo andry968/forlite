@@ -22,19 +22,7 @@ pub struct CaseInfo {
 }
 
 pub fn default_cases_dir() -> PathBuf {
-    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("forlite").join("cases");
-        }
-    }
-    if let Some(h) = std::env::var_os("HOME") {
-        return PathBuf::from(h)
-            .join(".local")
-            .join("share")
-            .join("forlite")
-            .join("cases");
-    }
-    PathBuf::from("cases")
+    crate::paths::default_cases_dir()
 }
 
 pub fn valid_id(id: &str) -> bool {

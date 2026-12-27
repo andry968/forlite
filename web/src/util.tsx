@@ -87,7 +87,8 @@ export const u = (n: number): number => n * UI;
 
 export function defaultPreviewWidth(): number {
   const vw = typeof window === "undefined" ? 1280 : window.innerWidth;
-  return Math.min(u(520), Math.max(u(340), Math.round(vw * 0.36)));
+  // Keep at least a full 16-byte hex row visible (see PREVIEW_MIN in App).
+  return Math.min(u(660), Math.max(u(580), Math.round(vw * 0.36)));
 }
 
 export type TreeNode = {
@@ -264,7 +265,12 @@ export type MenuItem = {
 };
 
 export type MenuOpts = {
+  // Plain "Copy": the selected text, else “Copy” text (name or note body).
   copyText?: string;
+  // File name for the plain “Copy” item.
+  copyName?: string;
+  // Full path; adds a separate “Copy path” item.
+  copyPath?: string;
   extra?: MenuItem[];
 };
 

@@ -534,6 +534,8 @@ select.input option {
   overflow: auto;
   min-height: 0;
   scroll-padding-top: 2.125rem;
+  overflow-anchor: none;
+  contain: layout style;
 }
 
 .tbl {
@@ -579,6 +581,11 @@ select.input option {
   white-space: normal;
   overflow: hidden;
 }
+.tbl.search-tbl td {
+  height: 3rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
 .tbl.timeline-tbl td {
   height: 1.9375rem;
   padding-top: 0.375rem;
@@ -595,7 +602,11 @@ select.input option {
 }
 .row {
   cursor: pointer;
-  transition: background 0.12s;
+}
+.vpad td {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
 }
 .row:focus-visible {
   outline-offset: -2px;
@@ -1112,7 +1123,8 @@ select.input option {
   padding: 0.375rem 0.5rem;
   border-bottom: 1px solid var(--line-soft);
   border-radius: 0.25rem;
-  transition: background 0.12s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2.15rem;
 }
 .triage-row.clickable {
   cursor: pointer;
@@ -1190,6 +1202,7 @@ select.input option {
   position: relative;
   scroll-padding-top: 1.75rem;
   background: var(--bg);
+  overflow-anchor: none;
 }
 .tree-head {
   position: sticky;
@@ -1250,7 +1263,7 @@ select.input option {
   white-space: nowrap;
   box-sizing: border-box;
   border-bottom: 1px solid var(--line-soft);
-  transition: background 0.1s;
+  contain: layout style;
 }
 .tree-row:hover {
   background: var(--surface);
@@ -2175,8 +2188,9 @@ select.input option {
   width: 5.125rem;
 }
 .strings-tbl .str-text {
-  white-space: pre-wrap;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 0.71875rem;
 }
 .strings-tbl td {
@@ -2843,6 +2857,33 @@ body.resizing-row {
 .strings-view {
   display: flex;
   flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.strings-view > .viewer-toolbar {
+  flex: none;
+}
+.strings-view > .tablewrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.strings-view > .muted.pad {
+  flex: none;
+}
+.binary-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.pv-more {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.8125rem 0.75rem;
+  border-top: 1px solid var(--line-soft);
 }
 .srow td {
   height: 1.625rem;
@@ -4270,7 +4311,21 @@ tr.row.kbd-sel td:first-child {
   color: var(--muted);
 }
 .help-shortcuts-tbl col.col-keys {
-  width: 11.25rem;
+  width: 17rem;
+}
+.help-shortcuts-tbl td {
+  white-space: normal;
+  overflow: visible;
+  vertical-align: top;
+  padding-right: 1rem;
+}
+.help-shortcuts-tbl td:first-child {
+  padding-right: 1.25rem;
+}
+.help-shortcuts-tbl .kbd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
 }
 .kbd {
   display: inline-block;
@@ -4361,12 +4416,9 @@ tr.row.kbd-sel td:first-child {
   flex-wrap: wrap;
 }
 .mcp-harness-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--line-soft);
-  border-radius: 0.375rem;
-  background: var(--surface);
-  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
 }
 .mcp-harness-row {
   display: flex;
@@ -4374,10 +4426,10 @@ tr.row.kbd-sel td:first-child {
   justify-content: space-between;
   gap: 0.625rem;
   padding: 0.4375rem 0.625rem;
-  border-bottom: 1px solid var(--line-soft);
-}
-.mcp-harness-row:last-child {
-  border-bottom: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  min-width: 0;
 }
 .mcp-harness-main {
   min-width: 0;
@@ -4426,11 +4478,24 @@ tr.row.kbd-sel td:first-child {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.mcp-snippets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  align-items: start;
+}
 .mcp-snippet {
   border: 1px solid var(--line-soft);
   border-radius: 0.375rem;
   background: var(--surface);
   overflow: hidden;
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .mcp-harness-list,
+  .mcp-snippets-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .mcp-snippet-head {
   display: flex;

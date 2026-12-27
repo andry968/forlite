@@ -55,14 +55,8 @@ pub struct ActiveState {
     pub updated_at: i64,
 }
 
-fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
 /// Resolve the state file: explicit CLI flag > `FORLITE_STATE_FILE` env >
-/// `~/.forlite/active.json`.
+/// `~/.forlite/active.json` (Unix) / `%LOCALAPPDATA%\forlite\active.json` (Windows).
 pub fn state_file_path(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = explicit {
         return p.to_path_buf();
@@ -72,10 +66,32 @@ pub fn state_file_path(explicit: Option<&Path>) -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    home_dir().join(".forlite").join("active.json")
+    crate::paths::default_state_file()
 }
 
-fn pid_alive(pid: u32) -> bool {
+#[cfg(windows)]
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(windows))]
+pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -84,6 +100,17 @@ fn pid_alive(pid: u32) -> bool {
     } else {
         // Best effort on non-proc platforms: assume alive when it cannot be checked.
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_process_is_alive() {
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(0));
     }
 }
 
