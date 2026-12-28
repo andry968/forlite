@@ -245,7 +245,7 @@ jobs:
         run: |
           rm -rf _site
           mkdir -p _site
-          cp landing/index.html landing/icon.png landing/favicon.png landing/shot-*.webp _site/
+          cp landing/index.html landing/icon.png landing/favicon.png landing/hero.webp landing/shot-*.webp landing/shot-*.png _site/
           cp /tmp/pages-latest/latest.json _site/latest.json
 
       - uses: actions/configure-pages@v5

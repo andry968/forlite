@@ -136,16 +136,6 @@
       }
       .nav-links a:hover { color: var(--ink); background: rgba(20, 20, 20, 0.045); }
       .nav-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-      .nav-version {
-        font-family: var(--mono);
-        font-size: 11.5px;
-        color: var(--muted);
-        border: 1px solid var(--line);
-        background: var(--surface);
-        border-radius: 999px;
-        padding: 3px 10px;
-        white-space: nowrap;
-      }
       .menu-btn {
         display: none;
         width: 38px; height: 38px;
@@ -240,7 +230,8 @@
         max-width: 33rem;
         line-height: 1.65;
       }
-      .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+      .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+      .btn-lg { padding: 12px 17px; font-size: 15px; border-radius: 12px; }
       .hero-meta {
         font-size: 12.5px;
         color: var(--muted);
@@ -418,6 +409,7 @@
       .float-chip svg { width: 14px; height: 14px; color: var(--red); }
       .float-chip.c1 { top: -22px; right: 16px; }
       .float-chip.c2 { bottom: -18px; left: 16px; animation-delay: -2.2s; }
+      .float-chip.c3 { bottom: -18px; right: 16px; animation-delay: -4.1s; }
 
       /* ---------- real app screenshots ---------- */
       .app-shot {
@@ -451,6 +443,7 @@
         .hero { padding-bottom: 62px; }
         .float-chip.c1 { top: -16px; right: 8px; font-size: 10.5px; padding: 5px 8px; }
         .float-chip.c2 { bottom: -16px; left: 8px; font-size: 10.5px; padding: 5px 8px; }
+        .float-chip.c3 { bottom: -16px; right: 8px; font-size: 10.5px; padding: 5px 8px; }
       }
 
       /* ---------- ticker ---------- */
@@ -543,7 +536,10 @@
         overflow: hidden;
         transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
       }
-      .card::before {
+      .card::before,
+      .showcase-card::before,
+      .install-shell::before,
+      .code-card::before {
         content: "";
         position: absolute;
         width: 230px; height: 230px;
@@ -554,8 +550,14 @@
         pointer-events: none;
         transform: translate(-50%, -50%);
       }
-      .card:hover { transform: translateY(-4px); border-color: rgba(217, 31, 43, 0.26); box-shadow: 0 18px 42px -22px rgba(20, 20, 20, 0.28); }
-      .card:hover::before { opacity: 1; }
+      .card:hover,
+      .showcase-card:hover,
+      .install-shell:hover,
+      .code-card:hover { transform: translateY(-4px); border-color: rgba(217, 31, 43, 0.26); box-shadow: 0 18px 42px -22px rgba(20, 20, 20, 0.28); }
+      .card:hover::before,
+      .showcase-card:hover::before,
+      .install-shell:hover::before,
+      .code-card:hover::before { opacity: 1; }
       .card.wide { grid-column: span 2; }
       .card-ico {
         width: 38px; height: 38px;
@@ -629,11 +631,14 @@
 
       /* ---------- showcase tabs ---------- */
       .showcase-card {
+        position: relative;
+        overflow: hidden;
         background: rgba(255, 255, 255, 0.86);
         border: 1px solid var(--line);
         border-radius: 22px;
         padding: 14px;
         box-shadow: var(--shadow-sm);
+        transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
       }
       .show-tabs {
         display: flex;
@@ -656,6 +661,8 @@
       }
       .show-tab:hover { color: var(--ink); background: rgba(20, 20, 20, 0.04); }
       .show-tab.on { background: var(--ink); color: #fff; }
+      .show-tabs { scrollbar-width: none; -ms-overflow-style: none; }
+      .show-tabs::-webkit-scrollbar { display: none; }
       .show-panel { display: none; animation: panelin 0.35s ease both; }
       .show-panel.on { display: block; }
       .show-panel .mock-body { grid-template-columns: 118px minmax(0, 1fr) 132px; }
@@ -729,12 +736,14 @@
       .mcp-points li { display: flex; gap: 10px; font-size: 14px; color: var(--muted); align-items: flex-start; }
       .mcp-points li svg { width: 17px; height: 17px; color: var(--teal); flex: none; margin-top: 2px; }
       .code-card {
+        position: relative;
         background: var(--code-bg);
         color: var(--code-ink);
         border-radius: 18px;
         border: 1px solid rgba(255, 255, 255, 0.08);
         box-shadow: var(--shadow-lg);
         overflow: hidden;
+        transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
       }
       .code-head {
         display: flex; align-items: center; gap: 8px;
@@ -773,20 +782,62 @@
       .code-card .tok-c { color: #8e8980; }
 
       /* ---------- install ---------- */
-      .install-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-      .install-card {
+      .install-shell {
+        position: relative;
+        overflow: hidden;
+        width: 100%;
         background: rgba(255, 255, 255, 0.86);
         border: 1px solid var(--line);
-        border-radius: var(--radius);
+        border-radius: 22px;
         padding: 22px;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
+        box-shadow: var(--shadow-sm);
+        transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
       }
-      .install-head { display: flex; align-items: center; gap: 10px; }
-      .install-head .card-ico { margin: 0; width: 34px; height: 34px; border-radius: 10px; }
-      .install-head h3 { margin: 0; font-size: 16px; font-weight: 680; }
-      .install-head span { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); border: 1px solid var(--line); padding: 2px 8px; border-radius: 999px; background: var(--bg); }
+      .install-tabs {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px;
+        margin-bottom: 20px;
+        background: var(--bg-2);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      .install-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border: 0;
+        background: transparent;
+        padding: 8px 15px;
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 13.5px;
+        font-weight: 640;
+        cursor: pointer;
+        transition: color 0.16s, background 0.16s, box-shadow 0.16s;
+      }
+      .install-tab svg { width: 15px; height: 15px; flex: none; }
+      .install-tab:hover { color: var(--ink); }
+      .install-tab.on {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 3px rgba(20, 20, 20, 0.1);
+      }
+      .install-panel { display: none; }
+      .install-panel.on { display: block; }
+      .install-top { display: flex; align-items: flex-start; gap: 13px; }
+      .install-top .card-ico { margin: 0; width: 40px; height: 40px; flex: none; border-radius: 11px; }
+      .install-top h3 { margin: 1px 0 3px; font-size: 18px; letter-spacing: -0.015em; font-weight: 690; }
+      .install-top p { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+      .install-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 18px;
+      }
+      .install-actions .btn { width: 100%; padding: 12px 16px; }
+      .install-cmd { margin-top: 14px; }
       .cmd {
         display: flex;
         align-items: center;
@@ -794,17 +845,29 @@
         background: var(--code-bg);
         color: #ece8e0;
         border-radius: 11px;
-        padding: 10px 11px 10px 13px;
+        padding: 11px 11px 11px 14px;
         font-family: var(--mono);
         font-size: 11.8px;
         overflow: hidden;
       }
       .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: pre; scrollbar-width: none; }
       .cmd code::-webkit-scrollbar { display: none; }
-      .install-note { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
-      .install-note code {
+      .install-facts {
+        list-style: none;
+        padding: 0;
+        margin: 16px 0 0;
+        display: grid;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      .install-facts li { display: flex; align-items: flex-start; gap: 8px; }
+      .install-facts b { color: var(--ink-2); font-weight: 630; }
+      .install-facts svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--teal); }
+      .install-facts code, .install-top code {
         font-family: var(--mono);
-        font-size: 11.4px;
+        font-size: 11.6px;
         background: rgba(20, 20, 20, 0.05);
         border-radius: 5px;
         padding: 1px 5px;
@@ -842,7 +905,7 @@
       .cta .btn-primary { background: linear-gradient(180deg, #e22733, var(--red)); border-color: #b91b26; }
 
       /* ---------- footer ---------- */
-      footer {
+      footer.wrap {
         margin-top: 56px;
         border-top: 1px solid var(--line);
         padding: 26px 0 36px;
@@ -942,20 +1005,25 @@
         .nav-links.open { opacity: 1; transform: none; pointer-events: auto; }
         .nav-links a { padding: 10px 12px; font-size: 14.5px; }
         .menu-btn { display: inline-flex; }
-        .nav-version { display: none; }
         .stats { grid-template-columns: repeat(2, 1fr); }
-        .install-grid { grid-template-columns: 1fr; }
+        .install-actions { grid-template-columns: 1fr; }
         .cta { padding: 34px 26px; }
         .cta-actions { margin-left: 0; }
       }
       @media (max-width: 640px) {
         .section { padding-top: 64px; }
         .hero { padding: 44px 0 40px; }
-        .hero-actions .btn { flex: 1 1 auto; }
+        .hero-actions { align-items: stretch; }
+        .hero-actions .btn-primary { flex: 1 1 100%; }
+        .hero-actions .btn:not(.btn-primary) { flex: 1 1 auto; }
+        .install-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+        .install-tab { justify-content: center; padding: 8px 6px; font-size: 12.5px; gap: 5px; }
+        .cmd code { white-space: pre-wrap; overflow-wrap: anywhere; }
         .mock-body { grid-template-columns: 96px minmax(0, 1fr); }
         .mock-prev { display: none; }
         .mock-side { padding: 7px 6px; }
         .float-chip.c2 { left: -8px; }
+        .float-chip.c3 { right: -8px; }
         .float-chip.c1 { right: 6px; }
         .bento { grid-template-columns: 1fr; }
         .card.wide { grid-column: auto; }
@@ -997,12 +1065,14 @@
           <a href="#features">Features</a>
           <a href="#showcase">Workbench</a>
           <a href="#workflow">Workflow</a>
-          <a href="#mcp">MCP</a>
           <a href="#install">Install</a>
+          <a href="#mcp">MCP</a>
         </nav>
         <div class="nav-actions">
-          <span class="nav-version" id="version-tag">v0.1.3 · Linux + Windows</span>
-          <a class="btn btn-sm btn-primary" href="#install">Download</a>
+          <a class="btn btn-sm" href="https://github.com/andry968/forlite">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 016 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3z"/></svg>
+            Github Repo
+          </a>
           <button class="menu-btn" id="menu-btn" aria-label="Open menu" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
@@ -1024,26 +1094,17 @@
             triage, reports — and an MCP bridge for AI agents.
           </p>
           <div class="hero-actions reveal in">
-            <a class="btn btn-primary" id="download-appimage" href="https://github.com/andry968/forlite/releases/latest">
+            <a class="btn btn-primary btn-lg" href="#install">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
-              Download AppImage
+              Download
             </a>
-            <a class="btn" id="download-deb" href="https://github.com/andry968/forlite/releases/latest">
-              Download .deb
-            </a>
-            <a class="btn" id="download-windows" href="https://github.com/andry968/forlite/releases/latest">
-              Windows installer
-            </a>
-            <a class="btn" id="download-windows-portable" href="https://github.com/andry968/forlite/releases/latest">
-              Portable zip
-            </a>
-            <a class="btn btn-ghost" href="https://github.com/andry968/forlite">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 016 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3z"/></svg>
-              GitHub
+            <a class="btn" href="https://github.com/andry968/forlite/releases">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>
+              Github Release
             </a>
           </div>
           <div class="hero-meta" id="release-meta">
-            Latest stable release · Linux x86_64 · Windows 11 x64 · web mode via ./run.sh
+            Latest release · Linux x86_64 &amp; Windows 11 x64
           </div>
           <div class="trust-row reveal in">
             <span class="trust-pill"><i></i> Evidence stays read-only</span>
@@ -1063,12 +1124,16 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             Local &amp; private
           </div>
+          <div class="float-chip c3">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h5M11 16.5h5"/></svg>
+            MCP Server
+          </div>
           <figure class="app-shot" id="mock">
             <img
-              src="shot-timeline.webp"
-              width="1400"
-              height="900"
-              alt="Forlite Timeline view with a selected file and its preview panel"
+              src="hero.webp"
+              width="1919"
+              height="1001"
+              alt="Forlite desktop workspace showing an overview dashboard and file preview"
             />
           </figure>
         </div>
@@ -1205,23 +1270,27 @@
           <p class="section-sub reveal">Real screens from the app: the row you select stays highlighted across Timeline, Artifacts, Triage, and Report — and the preview follows without losing your place.</p>
           <div class="showcase-card reveal">
             <div class="show-tabs" role="tablist" aria-label="Workbench views">
-              <button class="show-tab on" data-panel="timeline" role="tab" aria-selected="true">Timeline</button>
+              <button class="show-tab on" data-panel="main" role="tab" aria-selected="true">Main</button>
               <button class="show-tab" data-panel="overview" role="tab" aria-selected="false">Overview</button>
+              <button class="show-tab" data-panel="timeline" role="tab" aria-selected="false">Timeline</button>
               <button class="show-tab" data-panel="artifacts" role="tab" aria-selected="false">Artifacts</button>
               <button class="show-tab" data-panel="report" role="tab" aria-selected="false">Report</button>
             </div>
 
-            <div class="show-panel on" data-panel="timeline" role="tabpanel">
-              <img class="show-shot" src="shot-timeline.webp" width="1400" height="900" alt="Timeline list with a file selected and preview panel open" />
+            <div class="show-panel on" data-panel="main" role="tabpanel">
+              <img class="show-shot" src="shot-main.webp" width="1919" height="1001" alt="Main file tree with a selected file and its preview panel open" />
             </div>
             <div class="show-panel" data-panel="overview" role="tabpanel">
-              <img class="show-shot" src="shot-overview.webp" width="1400" height="900" alt="Overview dashboard with activity timeline, file types, and volumes" />
+              <img class="show-shot" src="shot-overview.png" width="1919" height="1001" alt="Overview dashboard with activity timeline, file types, and volumes" />
+            </div>
+            <div class="show-panel" data-panel="timeline" role="tabpanel">
+              <img class="show-shot" src="shot-timeline.webp" width="1919" height="1003" alt="Timeline list with a file selected and preview panel open" />
             </div>
             <div class="show-panel" data-panel="artifacts" role="tabpanel">
-              <img class="show-shot" src="shot-artifacts.webp" width="1400" height="900" alt="Artifacts Deleted list with hex preview of a deleted file" />
+              <img class="show-shot" src="shot-artifacts.webp" width="1919" height="1003" alt="Artifacts Deleted list with hex preview of a deleted file" />
             </div>
             <div class="show-panel" data-panel="report" role="tabpanel">
-              <img class="show-shot" src="shot-report.webp" width="1400" height="900" alt="Interactive case report with totals, sources, timeline, and triage flags" />
+              <img class="show-shot" src="shot-report.webp" width="1919" height="1003" alt="Interactive case report with totals, sources, timeline, and triage flags" />
             </div>
           </div>
         </div>
@@ -1257,6 +1326,135 @@
               <span class="step-num">5</span>
               <h3>Report or ask</h3>
               <p>Export Markdown, HTML, or JSON — or let your AI agent inspect the active case over MCP.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="install">
+        <div class="wrap">
+          <div class="eyebrow reveal">Install</div>
+          <h2 class="reveal">Pick your platform.</h2>
+          <p class="section-sub reveal">Linux x86_64 and Windows 11 x64 desktop builds, or run the web workbench from source.</p>
+          <div class="install-shell reveal">
+            <div class="install-tabs" role="tablist" aria-label="Choose platform">
+              <button class="install-tab on" data-platform="linux" role="tab" aria-selected="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                Linux
+              </button>
+              <button class="install-tab" data-platform="windows" role="tab" aria-selected="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l8 2 8-2v13l-8 2-8-2V5z"/><path d="M11 7v13"/></svg>
+                Windows
+              </button>
+              <button class="install-tab" data-platform="web" role="tab" aria-selected="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l-3 3 3 3M16 9l3 3-3 3M13 5l-2 14"/></svg>
+                Web
+              </button>
+            </div>
+
+            <div class="install-panel on" data-platform="linux" role="tabpanel">
+              <div class="install-top">
+                <div class="card-ico">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                </div>
+                <div>
+                  <h3>Linux x86_64</h3>
+                  <p>AppImage for most distributions, or .deb for Debian and Ubuntu. Both use your system WebKitGTK/GTK libraries.</p>
+                </div>
+              </div>
+              <div class="install-actions">
+                <a class="btn btn-primary" id="install-appimage" href="https://github.com/andry968/forlite/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+                  Download AppImage
+                </a>
+                <a class="btn" id="install-deb" href="https://github.com/andry968/forlite/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+                  Download .deb
+                </a>
+              </div>
+              <div class="install-cmd">
+                <div class="cmd">
+                  <code id="linux-cmd"># install dependencies
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libjavascriptcoregtk-4.1-0 libsoup-3.0-0 librsvg2-2</code>
+                  <button class="copy-btn" data-copy="linux-cmd">Copy</button>
+                </div>
+              </div>
+              <ul class="install-facts">
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span><b>AppImage</b>: make it executable and run it; no install step.</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span><b>.deb</b>: installs the desktop app and supports signed self-updates.</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="install-panel" data-platform="windows" role="tabpanel">
+              <div class="install-top">
+                <div class="card-ico">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l8 2 8-2v13l-8 2-8-2V5z"/><path d="M11 7v13"/></svg>
+                </div>
+                <div>
+                  <h3>Windows 11 x64</h3>
+                  <p>Per-user NSIS installer with signed auto-updates, or a portable zip you can extract anywhere.</p>
+                </div>
+              </div>
+              <div class="install-actions">
+                <a class="btn btn-primary" id="install-win-setup" href="https://github.com/andry968/forlite/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+                  Download installer (.exe)
+                </a>
+                <a class="btn" id="install-win-portable" href="https://github.com/andry968/forlite/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>
+                  Download portable (.zip)
+                </a>
+              </div>
+              <ul class="install-facts">
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span><b>Installer</b>: per-user, no admin rights, Start menu and desktop shortcuts, signed updates.</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span><b>Portable</b>: extract the folder; cases and MCP state live in <code>data\</code> next to the app.</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span>WebView2 is built into Windows 11; unsigned builds may show a SmartScreen warning.</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="install-panel" data-platform="web" role="tabpanel">
+              <div class="install-top">
+                <div class="card-ico">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l-3 3 3 3M16 9l3 3-3 3M13 5l-2 14"/></svg>
+                </div>
+                <div>
+                  <h3>Web / source</h3>
+                  <p>Requires Rust and Node.js. The server binds only to 127.0.0.1 and the repo lives at <code>github.com/andry968/forlite</code>.</p>
+                </div>
+              </div>
+              <div class="install-cmd">
+                <div class="cmd">
+                  <code id="web-cmd">git clone https://github.com/andry968/forlite.git
+cd forlite
+./run.sh</code>
+                  <button class="copy-btn" data-copy="web-cmd">Copy</button>
+                </div>
+              </div>
+              <ul class="install-facts">
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span>The web workbench is the same local UI as the desktop app.</span>
+                </li>
+                <li>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                  <span>Cases and MCP state stay on your machine under your home folder.</span>
+                </li>
+              </ul>
             </div>
           </div>
         </div>
@@ -1309,121 +1507,63 @@
         </div>
       </section>
 
-      <section class="section" id="install">
-        <div class="wrap">
-          <div class="eyebrow reveal">Install</div>
-          <h2 class="reveal">Pick your platform.</h2>
-          <p class="section-sub reveal">Linux x86_64 and Windows 11 x64. Web mode is also available with <span class="mono">./run.sh</span>.</p>
-          <div class="install-grid">
-            <div class="install-card reveal">
-              <div class="install-head">
-                <div class="card-ico">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-                </div>
-                <h3>Debian / Ubuntu</h3>
-                <span>amd64</span>
-              </div>
-              <div class="cmd">
-                <code>sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
-sudo apt install ./Forlite_<span class="ver">0.1.3</span>_amd64.deb</code>
-                <button class="copy-btn" data-copy="linux-cmd">Copy</button>
-              </div>
-              <p class="install-note">
-                The AppImage also needs system WebKitGTK/GTK libraries (they are not bundled). Web mode is
-                still available with <code>./run.sh</code>.
-              </p>
-            </div>
-            <div class="install-card reveal d1">
-              <div class="install-head">
-                <div class="card-ico">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l8 2 8-2v13l-8 2-8-2V5z"/><path d="M11 7v13"/></svg>
-                </div>
-                <h3>Windows 11</h3>
-                <span>x64</span>
-              </div>
-              <div class="cmd">
-                <code>Forlite_<span class="ver">0.1.3</span>_x64-setup.exe
-Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
-                <button class="copy-btn" data-copy="win-cmd">Copy</button>
-              </div>
-              <p class="install-note">
-                The NSIS installer is per-user (no admin required, WebView2 built into Windows 11) and
-                supports signed updates. The portable zip contains <code>forlite-desktop.exe</code>,
-                <code>forlite-server.exe</code>, <code>forlite-mcp.exe</code>, and a <code>portable</code> marker;
-                cases and MCP state live in <code>data\</code> next to the app.
-              </p>
-            </div>
+      <div class="wrap">
+        <div class="cta reveal">
+          <div>
+            <h2>Open a case. See the whole picture.</h2>
+            <p>Download the latest Forlite build for Linux or Windows, or run the web workbench from source.</p>
           </div>
-
-          <div class="cta reveal">
-            <div>
-              <h2>Open a case. See the whole picture.</h2>
-              <p>Download the latest Forlite build for Linux or Windows, or run the web workbench from source.</p>
-            </div>
-            <div class="cta-actions">
-              <a class="btn btn-primary" href="https://github.com/andry968/forlite/releases/latest">Latest release</a>
-              <a class="btn" href="https://github.com/andry968/forlite">View on GitHub</a>
-            </div>
+          <div class="cta-actions">
+            <a class="btn btn-primary" href="#install">Download Forlite</a>
           </div>
         </div>
-      </section>
+      </div>
     </main>
 
     <footer class="wrap">
       <a class="brand" href="#top"><img src="icon.png" alt="" /><span>Forlite</span></a>
-      <span>Light | Fast | MCP · GPL-3.0-only</span>
+      <span>GPL-3.0-only</span>
       <span class="spacer"></span>
-      <a href="https://github.com/andry968/forlite">github.com/andry968/forlite</a>
-      <a href="latest.json">latest.json</a>
+      <a href="https://github.com/andry968">© 2026 Andry</a>
     </footer>
 
     <script>
       (function () {
         // ----- release manifest -----
-        var appImage = document.getElementById("download-appimage");
-        var deb = document.getElementById("download-deb");
-        var win = document.getElementById("download-windows");
-        var winPortable = document.getElementById("download-windows-portable");
-        var tag = document.getElementById("version-tag");
+        var appImage = document.getElementById("install-appimage");
+        var deb = document.getElementById("install-deb");
+        var win = document.getElementById("install-win-setup");
+        var winPortable = document.getElementById("install-win-portable");
         var meta = document.getElementById("release-meta");
         var releasesLatest = "https://github.com/andry968/forlite/releases/latest";
-        function setRelease(version, url, winUrl) {
+        var releaseBase = "https://github.com/andry968/forlite/releases/download/v";
+        var os = "other";
+        var ua = navigator.userAgent || "";
+        var plat = navigator.platform || "";
+        if (/Win/i.test(plat) || /Windows/i.test(ua)) os = "windows";
+        else if (
+          !/Mac/i.test(plat) &&
+          !/Mac OS X/i.test(ua) &&
+          !/Android/i.test(ua) &&
+          (/Linux/i.test(plat) || /Linux/i.test(ua))
+        ) {
+          os = "linux";
+        }
+        function setRelease(version, appImageUrl, debUrl, winUrl) {
           var clean = String(version || "").replace(/^v/, "");
           if (!clean) return;
-          tag.textContent = "v" + clean + " · Linux + Windows";
           var vers = document.querySelectorAll(".ver");
           for (var i = 0; i < vers.length; i++) vers[i].textContent = clean;
-          if (url) {
-            appImage.href = url;
-          } else {
-            appImage.href =
-              "https://github.com/andry968/forlite/releases/download/v" +
-              clean +
-              "/Forlite_" +
-              clean +
-              "_amd64.AppImage";
-          }
-          deb.href =
-            "https://github.com/andry968/forlite/releases/download/v" +
-            clean +
-            "/Forlite_" +
-            clean +
-            "_amd64.deb";
-          win.href = winUrl
-            ? winUrl
-            : "https://github.com/andry968/forlite/releases/download/v" +
-              clean +
-              "/Forlite_" +
-              clean +
-              "_x64-setup.exe";
-          winPortable.href =
-            "https://github.com/andry968/forlite/releases/download/v" +
-            clean +
-            "/Forlite_" +
-            clean +
-            "_windows-x64-portable.zip";
-          meta.textContent =
-            "Latest release v" + clean + " · Linux x86_64 · Windows 11 x64 · web mode via ./run.sh";
+          var base = releaseBase + clean + "/Forlite_" + clean;
+          var appImageHref = appImageUrl || base + "_amd64.AppImage";
+          var debHref = debUrl || base + "_amd64.deb";
+          var winHref = winUrl || base + "_x64-setup.exe";
+          var portableHref = base + "_windows-x64-portable.zip";
+          appImage.href = appImageHref;
+          deb.href = debHref;
+          win.href = winHref;
+          winPortable.href = portableHref;
+          meta.textContent = "Latest release v" + clean + " · Linux x86_64 & Windows 11 x64";
         }
         fetch("latest.json", { cache: "no-store" })
           .then(function (r) {
@@ -1434,7 +1574,13 @@ Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
             var platforms = (j && j.platforms) || {};
             var platform = platforms["linux-x86_64"];
             var winPlatform = platforms["windows-x86_64"];
-            setRelease(j && j.version, platform && platform.url, winPlatform && winPlatform.url);
+            var debPlatform = j && j.deb;
+            setRelease(
+              j && j.version,
+              platform && platform.url,
+              debPlatform && debPlatform.url,
+              winPlatform && winPlatform.url
+            );
           })
           .catch(function () {
             appImage.href = releasesLatest;
@@ -1442,6 +1588,26 @@ Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
             win.href = releasesLatest;
             winPortable.href = releasesLatest;
           });
+
+        // ----- install platform tabs -----
+        var installTabs = document.querySelectorAll(".install-tab");
+        var installPanels = document.querySelectorAll(".install-panel");
+        function activatePlatform(platform) {
+          installTabs.forEach(function (tab) {
+            var on = tab.getAttribute("data-platform") === platform;
+            tab.classList.toggle("on", on);
+            tab.setAttribute("aria-selected", on ? "true" : "false");
+          });
+          installPanels.forEach(function (panel) {
+            panel.classList.toggle("on", panel.getAttribute("data-platform") === platform);
+          });
+        }
+        installTabs.forEach(function (tab) {
+          tab.addEventListener("click", function () {
+            activatePlatform(tab.getAttribute("data-platform"));
+          });
+        });
+        if (os === "windows") activatePlatform("windows");
 
         // ----- nav state + mobile menu -----
         var nav = document.getElementById("nav");
@@ -1542,8 +1708,8 @@ Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
           });
         }
 
-        // ----- feature card spotlight -----
-        var cards = document.querySelectorAll(".card");
+        // ----- card spotlight -----
+        var cards = document.querySelectorAll(".card, .showcase-card, .install-shell, .code-card");
         cards.forEach(function (card) {
           card.addEventListener("pointermove", function (e) {
             var r = card.getBoundingClientRect();
@@ -1579,9 +1745,12 @@ Forlite_<span class="ver">0.1.3</span>_windows-x64-portable.zip</code>
           btn.addEventListener("click", function () {
             var key = btn.getAttribute("data-copy");
             var text;
-            if (key === "mcp-config") text = textOf("mcp-config");
-            else if (key === "linux-cmd") text = document.querySelector('[data-copy="linux-cmd"]').closest(".cmd").querySelector("code").innerText;
-            else text = document.querySelector('[data-copy="win-cmd"]').closest(".cmd").querySelector("code").innerText;
+            if (key === "mcp-config") {
+              text = textOf("mcp-config");
+            } else {
+              var cmd = btn.closest(".cmd");
+              text = cmd ? cmd.querySelector("code").innerText : "";
+            }
             var done = function () {
               btn.textContent = "Copied!";
               setTimeout(function () {
