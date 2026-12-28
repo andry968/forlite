@@ -185,7 +185,7 @@ jobs:
           DEB_SIG_B64=$(base64 -w0 "$DEB_SIG")
           mkdir -p dist-release
           cp "$APPIMAGE" "$DEB" dist-release/
-          cp windows-release/* dist-release/
+          find windows-release -maxdepth 1 -type f -exec cp {} dist-release/ \;
           find desktop/src-tauri/target/release/bundle -maxdepth 3 -name '*.sig' -exec cp {} dist-release/ \;
           jq -n \
             --arg version "$VERSION" \
